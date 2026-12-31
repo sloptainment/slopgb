@@ -22,6 +22,11 @@ pub enum ToolWindow {
     /// A standalone memory hex viewer (the integrated debugger pane popped out;
     /// opt-in via Options → Debug). A "little departure from bgb".
     MemoryViewer,
+    /// Per-frame cycle helper and hardware event overlay viewer.
+    EventViewer,
+    /// Separate settings window for the Event Viewer (`Frame`, `Show Reads`,
+    /// `Events to show`).
+    EventViewerSettings,
 }
 
 /// Maps each open window's id to the tool it shows. At most one window per

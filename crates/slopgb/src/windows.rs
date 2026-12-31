@@ -7,6 +7,7 @@
 //! real softbuffer surface and routes its input.
 
 pub mod debugger;
+pub mod events;
 pub mod iomap;
 pub mod mainwin;
 pub mod options;
@@ -26,6 +27,8 @@ use crate::ui::text::{draw_text, line_height};
 use crate::ui::widgets::{SCROLLBAR_W, checkbox, radio_group, scroll_content, vscrollbar};
 use crate::ui::{Canvas, Theme, ToolWindow};
 use debugger::DebuggerState;
+use events::EventViewerState;
+use events::settings::EventSettingsState;
 use vram::{VramLayout, VramState, VramTab};
 
 /// Per-window interactive state. The VRAM viewer and the debugger carry view
@@ -41,6 +44,8 @@ pub enum WinState {
     // small. Deref coercion makes the box transparent at the match sites.
     Debugger(Box<DebuggerState>),
     Memory(MemoryView),
+    Events(EventViewerState),
+    EventSettings(EventSettingsState),
 }
 
 impl WinState {
@@ -52,6 +57,10 @@ impl WinState {
             ToolWindow::Debugger => WinState::Debugger(Box::default()),
             ToolWindow::IoMap => WinState::Stateless,
             ToolWindow::MemoryViewer => WinState::Memory(MemoryView::default()),
+            ToolWindow::EventViewer => WinState::Events(EventViewerState::default()),
+            ToolWindow::EventViewerSettings => {
+                WinState::EventSettings(EventSettingsState::default())
+            }
         }
     }
 }
@@ -257,6 +266,22 @@ pub fn render(
                 _ => &default,
             };
             render_memory_window(gb, c, area, theme, st);
+        }
+        ToolWindow::EventViewer => {
+            let default = EventViewerState::default();
+            let st = match state {
+                WinState::Events(s) => s,
+                _ => &default,
+            };
+            events::render::render_event_viewer(gb, c, area, theme, st);
+        }
+        ToolWindow::EventViewerSettings => {
+            let default = EventSettingsState::default();
+            let st = match state {
+                WinState::EventSettings(s) => s,
+                _ => &default,
+            };
+            events::settings::render_settings(c, area, theme, st);
         }
     }
 }

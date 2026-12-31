@@ -22,6 +22,15 @@ use crate::{App, PathPurpose, dbg, screenshot, ui, windows};
 const MANAGER_ORIGIN: (i32, i32) = (40, 30);
 
 impl App {
+    /// Keep core per-frame event logging enabled if and only if the Event
+    /// Viewer window is open.
+    pub(crate) fn sync_event_logging(&mut self) {
+        let want = self.tools.is_open(ui::ToolWindow::EventViewer);
+        if self.session.gb.event_logging() != want {
+            self.session.gb.set_event_logging(want);
+        }
+    }
+
     /// Apply a debugger [`MenuOutcome`] from a menu item, pane click, or modal
     /// accept: an execution `Act` mutates the machine (then refreshes the
     /// views); a `Command` reuses the keyboard dispatch so a menu item and its
@@ -104,6 +113,7 @@ impl App {
                     self.settings.memory_window =
                         self.tools.is_open(crate::ui::ToolWindow::MemoryViewer);
                 }
+                self.sync_event_logging();
             }
             // F9 enters a break only with the debugger window up (so the key is
             // inert during normal play), but always *resumes* one — otherwise

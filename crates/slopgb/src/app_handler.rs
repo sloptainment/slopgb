@@ -70,10 +70,12 @@ impl ApplicationHandler for App {
                 "vram" => Some(ui::ToolWindow::Vram),
                 "iomap" => Some(ui::ToolWindow::IoMap),
                 "memory" => Some(ui::ToolWindow::MemoryViewer),
+                "events" => Some(ui::ToolWindow::EventViewer),
                 _ => None,
             }) {
                 self.tools.toggle(event_loop, kind);
             }
+            self.sync_event_logging();
         }
         // Optionally start the serial link at startup — `SLOPGB_LINK_LISTEN=1`
         // listens, `SLOPGB_LINK_CONNECT=host:port` dials. The Connect path
@@ -183,6 +185,7 @@ impl ApplicationHandler for App {
                         self.settings.memory_window = false;
                     }
                     self.tools.close(window_id);
+                    self.sync_event_logging();
                 }
                 WindowEvent::RedrawRequested | WindowEvent::Resized(_) => {
                     self.tools
@@ -387,6 +390,9 @@ impl ApplicationHandler for App {
             self.tools.toggle(event_loop, ui::ToolWindow::MemoryViewer);
             self.tools.set_symbols(self.symbols.clone());
         }
+        // Keep core event logging gated strictly to when the Event Viewer is
+        // open (golden-safe zero overhead otherwise, and re-arms after reset).
+        self.sync_event_logging();
         // A debugger break freezes emulation exactly like pause: the LCD holds
         // its last frame and zero frames are emulated until F9/step. With no ROM
         // loaded the blank machine is likewise frozen (bgb's no-ROM screen).

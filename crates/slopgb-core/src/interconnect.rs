@@ -29,6 +29,7 @@ mod boot;
 mod boot_rom;
 mod bus;
 mod debug;
+mod events;
 mod hdma;
 mod link;
 mod memory;
@@ -42,6 +43,8 @@ use oam_dma::OamDma;
 use speed::IrqHaltStop;
 
 pub use debug::CdlRange;
+use events::EventLog;
+pub use events::{EventAccess, EventDetail, EventFrame, EventKind, HardwareEvent};
 
 /// The five implemented interrupt sources: IF/IE bits 0-4 (VBlank, STAT,
 /// timer, serial, joypad). Bits 5-7 of FF0F/FFFF are unmapped (Pan Docs
@@ -169,6 +172,10 @@ pub struct Interconnect {
     /// `None` trace makes `trace_mcycle` / `trace_access` no-ops, so the golden
     /// path is byte-identical. Excluded from save-state.
     mtrace: Option<MCycleTrace>,
+    /// Opt-in per-frame Event Viewer log (`None` by default, so golden paths
+    /// execute a single `is_none()` check with zero mutation). Excluded from
+    /// save-state.
+    event_log: Option<EventLog>,
 
     // ---- Opt-in boot ROM (golden-safe: `boot_active` false by default) ----
     /// A boot ROM attached by `GameBoy::new_with_boot`, overlaying the low cart
@@ -239,6 +246,7 @@ impl Interconnect {
             exc_mask: 0,
             exc_hit: None,
             mtrace: None,
+            event_log: None,
             boot_rom: None,
             boot_active: false,
             boot_key0_dmg: false,

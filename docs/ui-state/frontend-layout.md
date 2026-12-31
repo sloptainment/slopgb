@@ -3,9 +3,9 @@
 The frontend renders on softbuffer. Toolkit + content + per-window state:
 
 - `ui::` toolkit — incl. `ui::menu` PopupMenu + `ui::dialog` modal.
-- `windows::` content — per-window `WinState` (`Vram` / `Debugger` / `Memory`, plus
-  `Stateless` for the I/O map) over the four `ui::ToolWindow` kinds; pure
-  `layout`/`target_at`/`on_*_click` hit-tests.
+- `windows::` content — per-window `WinState` (`Vram` / `Debugger` / `Memory` /
+  `Events` / `EventSettings`, plus `Stateless` for the I/O map) over the
+  `ui::ToolWindow` kinds; pure `layout`/`target_at`/`on_*_click` hit-tests.
 - `toolwin::`/`dbg::` — breakpoint set + `DebugAction`/`step_out`.
 
 ## The <1000-line cap (split map)

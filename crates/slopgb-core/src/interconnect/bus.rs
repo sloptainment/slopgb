@@ -17,6 +17,7 @@ impl Bus for Interconnect {
         self.maybe_oam_bug(addr, OamBugKind::Read);
         self.check_access(addr, false);
         let value = self.read_no_tick(addr);
+        self.event_log_read(addr, value);
         self.trace_access(1, addr, value);
         value
     }
@@ -55,7 +56,9 @@ impl Bus for Interconnect {
         if cart_bus && !self.oam_dma_claims(addr) {
             self.drive_ext_bus(value);
         }
+        let old_value = self.event_log_pre_write(addr);
         self.write_no_tick(addr, value);
+        self.event_log_write(addr, old_value, value);
         self.trace_access(2, addr, value);
     }
 
@@ -75,6 +78,7 @@ impl Bus for Interconnect {
         self.maybe_oam_bug(addr, OamBugKind::ReadIncrease);
         self.check_access(addr, false);
         let value = self.read_no_tick(addr);
+        self.event_log_read(addr, value);
         self.trace_access(1, addr, value);
         value
     }
@@ -83,6 +87,7 @@ impl Bus for Interconnect {
     /// every golden/test path, so this records nothing and the emulated state
     /// (and the fingerprint) is byte-identical.
     fn profile_pc(&mut self, pc: u16) {
+        self.event_log_pc(pc);
         // CDL: mark the executed instruction's opcode byte as code (X=4). Operand
         // bytes are marked R by the fetch read path (acceptable over-approx).
         // `None` when the log is off → no-op, so golden is byte-identical.

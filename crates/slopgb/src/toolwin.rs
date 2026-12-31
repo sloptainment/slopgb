@@ -26,10 +26,11 @@ use crate::ui::dialog::{DialogKey, DialogResult, InputDialog};
 use crate::ui::text::line_height;
 use crate::ui::widgets::{vscroll_frac, vscroll_track};
 use crate::ui::{Canvas, Theme, ToolWindow, WindowRegistry};
-use crate::windows::{self, WinState, debugger, vram};
+use crate::windows::{self, WinState, debugger, events, vram};
 use debugger::MenuOutcome;
 
 mod debugger_ctl;
+mod events_ctl;
 
 struct ToolView {
     window: Rc<Window>,
@@ -110,6 +111,12 @@ fn scrollbar_at(kind: ToolWindow, area: Rect, px: i32, py: i32) -> Option<Scroll
         ToolWindow::MemoryViewer => vscroll_track(mem_body(area))
             .contains(px, py)
             .then_some(ScrollBar::MemViewer),
+        ToolWindow::EventViewer => vscroll_track(events::layout(area).table_body)
+            .contains(px, py)
+            .then_some(ScrollBar::EventTable),
+        ToolWindow::EventViewerSettings => vscroll_track(events::settings::tree_body_rect(area))
+            .contains(px, py)
+            .then_some(ScrollBar::EventSettingsTree),
         _ => None,
     }
 }
@@ -130,6 +137,8 @@ enum ScrollBar {
     Memory,
     Stack,
     MemViewer,
+    EventTable,
+    EventSettingsTree,
 }
 
 /// The set of open tool windows.
@@ -137,6 +146,8 @@ pub struct ToolWindows {
     views: HashMap<WindowId, ToolView>,
     reg: WindowRegistry<WindowId>,
     theme: Theme,
+    /// Shared Event Viewer filter / frame settings persisted across open/close.
+    event_settings: events::EventSettings,
     /// The scrollbar the user is dragging (window + which pane), if any — a
     /// left-press on a track starts it, cursor-move updates the offset, release
     /// ends it.
@@ -149,6 +160,8 @@ fn title(kind: ToolWindow) -> &'static str {
         ToolWindow::Vram => "slopgb — VRAM viewer",
         ToolWindow::IoMap => "slopgb — I/O map",
         ToolWindow::MemoryViewer => "slopgb — memory",
+        ToolWindow::EventViewer => "slopgb — event viewer",
+        ToolWindow::EventViewerSettings => "slopgb — event viewer settings",
     }
 }
 
@@ -162,6 +175,10 @@ fn default_size(kind: ToolWindow) -> LogicalSize<f64> {
         ToolWindow::IoMap => (600.0, 400.0),
         // A 16-byte-per-row hex dump + the status bar.
         ToolWindow::MemoryViewer => (430.0, 360.0),
+        // Fits the 2x composite visual (576x368) + top bar + scrollable event table.
+        ToolWindow::EventViewer => (640.0, 560.0),
+        // Narrow vertical settings pane (Frame / Show Reads / Events tree).
+        ToolWindow::EventViewerSettings => (230.0, 480.0),
     };
     LogicalSize::new(w, h)
 }
@@ -173,6 +190,7 @@ impl ToolWindows {
             views: HashMap::new(),
             reg: WindowRegistry::new(),
             theme: Theme::BGB,
+            event_settings: events::EventSettings::default(),
             scroll_drag: None,
         }
     }
@@ -184,6 +202,9 @@ impl ToolWindows {
         if let Some(id) = self.reg.id_of(kind) {
             self.views.remove(&id);
             self.reg.forget(id);
+            if kind == ToolWindow::EventViewer {
+                self.close_event_settings_if_open();
+            }
             return;
         }
         let attrs = Window::default_attributes()
@@ -212,6 +233,8 @@ impl ToolWindows {
         };
         let id = window.id();
         window.request_redraw();
+        let mut state = WinState::new(kind);
+        self.seed_event_state(&mut state);
         self.views.insert(
             id,
             ToolView {
@@ -219,7 +242,7 @@ impl ToolWindows {
                 _ctx: ctx,
                 surface,
                 kind,
-                state: WinState::new(kind),
+                state,
                 cursor: None,
                 last_click: None,
             },
@@ -280,6 +303,14 @@ impl ToolWindows {
                 visible,
             );
         }
+        if let WinState::Events(event_state) = &mut view.state {
+            let (frame_opt, _) =
+                events::render::select_frame(gb, event_state.settings.frame_choice);
+            event_state.last_filtered_len = match frame_opt {
+                Some(frame) => events::filtered_events(frame, &event_state.settings).len(),
+                None => 0,
+            };
+        }
         {
             let mut canvas = Canvas::new(&mut buf, size.width as usize, size.height as usize);
             windows::render(view.kind, gb, &mut canvas, &self.theme, &view.state, bps);
@@ -298,7 +329,10 @@ impl ToolWindows {
     /// one of ours.
     pub fn close(&mut self, id: WindowId) -> bool {
         if self.views.remove(&id).is_some() {
-            self.reg.forget(id);
+            let closed_kind = self.reg.forget(id);
+            if closed_kind == Some(ToolWindow::EventViewer) {
+                self.close_event_settings_if_open();
+            }
             true
         } else {
             false
@@ -343,8 +377,14 @@ impl ToolWindows {
                 }
                 false
             }
-            // The memory window has no hover state (just the cursor, tracked above).
-            WinState::Stateless | WinState::Memory(_) => false,
+            WinState::Events(s) => {
+                if events::on_hover(s, area, px, py) {
+                    view.window.request_redraw();
+                }
+                false
+            }
+            // The memory and settings windows have no hover state.
+            WinState::Stateless | WinState::Memory(_) | WinState::EventSettings(_) => false,
         }
     }
 
@@ -413,6 +453,22 @@ impl ToolWindows {
                 let (_, vis) = s.scroll_frac((body.h / lh).max(0) as usize);
                 s.set_scroll(vscroll_frac(vscroll_track(body), py, vis));
             }
+            (WinState::Events(s), ScrollBar::EventTable) => {
+                let body = events::layout(area).table_body;
+                let visible = events::visible_table_rows(body);
+                let (_, vis) = s.scroll_frac(s.last_filtered_len, visible);
+                s.set_scroll(
+                    vscroll_frac(vscroll_track(body), py, vis),
+                    s.last_filtered_len,
+                    visible,
+                );
+            }
+            (WinState::EventSettings(s), ScrollBar::EventSettingsTree) => {
+                let body = events::settings::tree_body_rect(area);
+                let visible = events::settings::visible_tree_rows(body);
+                let (_, vis) = s.scroll_frac(visible);
+                s.set_scroll(vscroll_frac(vscroll_track(body), py, vis), visible);
+            }
             _ => return,
         }
         view.window.request_redraw();
@@ -432,8 +488,19 @@ impl ToolWindows {
         if self.begin_scroll_drag(id) {
             return None;
         }
+        let (px, py, kind) = {
+            let view = self.views.get(&id)?;
+            let (px, py) = view.cursor?;
+            (px, py, view.kind)
+        };
+        if kind == ToolWindow::EventViewer {
+            return self.handle_event_viewer_click(id, gb, px, py);
+        }
+        if kind == ToolWindow::EventViewerSettings {
+            self.handle_event_settings_click(id, px, py);
+            return None;
+        }
         let view = self.views.get_mut(&id)?;
-        let (px, py) = view.cursor?;
         let area = view.area();
         let double = view.note_click(px, py);
         match &mut view.state {
@@ -464,7 +531,10 @@ impl ToolWindows {
                 view.window.request_redraw();
                 action
             }
-            WinState::Stateless | WinState::Memory(_) => None,
+            WinState::Stateless
+            | WinState::Memory(_)
+            | WinState::Events(_)
+            | WinState::EventSettings(_) => None,
         }
     }
 
@@ -515,7 +585,9 @@ impl ToolWindows {
                             s.scroll_disasm(rows, |a| crate::windows::banked_read(gb, bank, a));
                         }
                         ScrollBar::Stack => s.scroll_stack(rows),
-                        ScrollBar::MemViewer => return,
+                        ScrollBar::MemViewer
+                        | ScrollBar::EventTable
+                        | ScrollBar::EventSettingsTree => return,
                     }
                     view.window.request_redraw();
                 }
@@ -523,6 +595,24 @@ impl ToolWindows {
             // The standalone memory window is all memory: the wheel always scrolls.
             WinState::Memory(s) => {
                 s.scroll(rows);
+                view.window.request_redraw();
+            }
+            WinState::Events(s) => {
+                let body = events::layout(area).table_body;
+                let visible = events::visible_table_rows(body);
+                let (frame_opt, _) = events::render::select_frame(gb, s.settings.frame_choice);
+                let total = match frame_opt {
+                    Some(frame) => events::filtered_events(frame, &s.settings).len(),
+                    None => 0,
+                };
+                s.last_filtered_len = total;
+                s.scroll_table(rows, total, visible);
+                view.window.request_redraw();
+            }
+            WinState::EventSettings(s) => {
+                let body = events::settings::tree_body_rect(area);
+                let visible = events::settings::visible_tree_rows(body);
+                s.scroll_tree(rows, visible);
                 view.window.request_redraw();
             }
             _ => {}
@@ -662,6 +752,7 @@ impl ToolWindows {
             match &mut view.state {
                 WinState::Debugger(s) => s.symbols = symbols.clone(),
                 WinState::Memory(s) => s.symbols = symbols.clone(),
+                WinState::Events(s) => s.symbols = symbols.clone(),
                 _ => continue,
             }
             view.window.request_redraw();
@@ -683,6 +774,11 @@ impl ToolWindows {
         let area = view.area();
         if let WinState::Vram(s) = &mut view.state
             && vram::on_hover(s, area, -1, -1)
+        {
+            view.window.request_redraw();
+        }
+        if let WinState::Events(s) = &mut view.state
+            && events::on_cursor_left(s)
         {
             view.window.request_redraw();
         }

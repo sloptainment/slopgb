@@ -35,6 +35,7 @@ impl Interconnect {
         // bgb's "break on ram echo (E000-FDFF) access".
         if self.exc_mask & EXC_ECHO_RAM != 0 && (0xE000..=0xFDFF).contains(&addr) {
             self.exc_hit = Some(addr);
+            self.event_log_exception(addr);
         }
         // While an OAM DMA is copying, the CPU can only reliably touch HRAM
         // (FF80-FFFE); any other access is contended with the DMA — bgb's "break
@@ -44,6 +45,7 @@ impl Interconnect {
             && !(0xFF80..=0xFFFE).contains(&addr)
         {
             self.exc_hit = Some(addr);
+            self.event_log_exception(addr);
         }
     }
 
@@ -59,6 +61,7 @@ impl Interconnect {
             && self.ppu.derived_stat() & 3 != 1
         {
             self.exc_hit = Some(addr);
+            self.event_log_exception(addr);
         }
     }
 
@@ -78,6 +81,7 @@ impl Interconnect {
                 ));
         if hit {
             self.exc_hit = Some(pc);
+            self.event_log_exception(pc);
         }
     }
 
@@ -87,6 +91,7 @@ impl Interconnect {
     pub(super) fn incdec16_exception(&mut self, addr: u16) {
         if self.exc_mask & EXC_INCDEC_FEXX != 0 && (0xFE00..=0xFEFF).contains(&addr) {
             self.exc_hit = Some(addr);
+            self.event_log_exception(addr);
         }
     }
 
@@ -96,6 +101,7 @@ impl Interconnect {
     pub(super) fn sgb_transfer_exception(&mut self) {
         if self.exc_mask & EXC_SGB_TRANSFER != 0 {
             self.exc_hit = Some(0xFF00);
+            self.event_log_exception(0xFF00);
         }
     }
 

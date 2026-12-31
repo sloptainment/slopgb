@@ -531,6 +531,9 @@ impl App {
             SubChoice::OpenVram => {
                 self.run_action(Action::ToggleTool(ui::ToolWindow::Vram), event_loop);
             }
+            SubChoice::OpenEvents => {
+                self.run_action(Action::ToggleTool(ui::ToolWindow::EventViewer), event_loop);
+            }
             SubChoice::CartInfo => self.info_box = Some(self.cart_info_box()),
             SubChoice::SystemInfo => self.info_box = Some(self.system_info_box()),
             SubChoice::About => self.info_box = Some(about_box()),

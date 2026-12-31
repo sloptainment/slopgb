@@ -71,3 +71,34 @@ accessors on `GameBoy`:
   map, vs the VRAM/WRAM banks `VBK`/`SVBK`. `cur_rom_bank` reuses `read_rom`'s
   `rom_bank_for` so the two can't diverge; `cur_ram_bank` is `None` with no RAM chip →
   shown `--`.
+
+## Event viewer
+
+Cycle helper and per-frame hardware event overlay (`ToolWindow::EventViewer`, plus its
+separate `ToolWindow::EventViewerSettings` window opened from the top-bar `Settings`
+button). Opened via Debugger → Window → `Event viewer`, game right-click → Other →
+`Event viewer`, or `SLOPGB_OPEN_TOOLS=events`.
+
+- **Core log (golden-safe)**: `Interconnect::event_log` (`Option<EventLog>` in
+  `slopgb-core/src/interconnect/events.rs`), enabled via `GameBoy::set_event_logging`
+  only while the Event Viewer window is open (and disabled on close), so golden/test
+  runs stay byte-identical (`event_logging_does_not_perturb_emulation`). Captures
+  double-buffered `Prev` (last completed `LY 0..153` frame + screen snapshot) and `Curr`
+  (in-progress frame) events across all 41 Emulicious-style categories (PPU registers,
+  APU channels/control/wave, WRAM/HRAM/SRAM/VRAM/OAM, HALT + 5 IRQs, Breakpoint,
+  Exception) plus each visible scanline's recorded Mode 3 → Mode 0 transition dot
+  (`EventFrame::mode0_start` via `Ppu::mode0_flip_dot`).
+- **Canvas + cycle helper (`windows/events.rs`, `windows/events/render.rs`)**:
+  integer-scaled `160×144` screen flanked by proportional Mode 2 (left), Mode 0 HBlank
+  (right), and Mode 1 VBlank (bottom) strips. Each visible scanline shifts its Mode 0
+  green starting column individually according to its recorded `mode0_start`, filling
+  the Mode 3 extension gap in black. Hovering draws a callout showing `LY`, relative
+  `dot` (negative from Mode 3 start in Mode 2, `0..159` screen offset in Mode 3,
+  positive from Mode 3 start in Mode 0, offset from Mode 1 start in VBlank), `mode`,
+  and `Next` (dots remaining until the next mode).
+- **Table + Settings (`windows/events/settings.rs`)**: scrollable `LY | DOT | Event |
+  Old | New | PC | Details` table with `.sym`-resolved `PC`, abbreviated `Details`,
+  draggable scrollbar, and bidirectional hover highlighting (overlapping events at the
+  same `(LY, DOT)` all highlight together; clicking a dot scrolls to its first row).
+  The separate Settings window holds `Frame: Prev / Curr`, `Show Reads`, and the
+  collapsible `Events to show` tree.

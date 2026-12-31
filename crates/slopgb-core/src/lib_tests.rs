@@ -339,6 +339,8 @@ mod camera;
 mod cdl;
 #[path = "lib_tests/debug.rs"]
 mod debug;
+#[path = "lib_tests/events.rs"]
+mod events;
 #[path = "lib_tests/open_bus.rs"]
 mod open_bus;
 #[path = "lib_tests/ram.rs"]

@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Richard Moch
+
+use std::rc::Rc;
+
+use slopgb_core::{EventAccess, EventDetail, EventFrame, EventKind, GameBoy, HardwareEvent, Model};
+
+use crate::symbols::SymbolTable;
+use crate::ui::Theme;
+use crate::ui::canvas::{Canvas, Rect};
+use crate::windows::events::{
+    self, BASE_MODE0_START_DOT, EventClickAction, EventFrameChoice, EventGroup, EventSettings,
+    EventViewerState, MODE3_START_DOT, SCANLINE_DOTS, VBLANK_TOTAL_DOTS, callout_at_cursor,
+    callout_for_dot, event_dot_position, format_details, format_pc, hblank_start_x,
+    hovered_event_dot, layout, render, settings,
+};
+
+fn sample_event(
+    line: u8,
+    dot: u16,
+    kind: EventKind,
+    access: EventAccess,
+    addr: u16,
+    values: (Option<u8>, Option<u8>),
+    detail: EventDetail,
+) -> HardwareEvent {
+    HardwareEvent {
+        line,
+        dot,
+        mode: if line >= 144 { 1 } else { 3 },
+        kind,
+        access,
+        addr,
+        old_value: values.0,
+        new_value: values.1,
+        pc: 0x0150,
+        pc_bank: 0,
+        detail,
+    }
+}
+
+#[test]
+fn layout_uses_largest_integer_scale_that_fits() {
+    let small = layout(Rect::new(0, 0, 320, 360));
+    assert_eq!(small.scale, 1);
+    assert_eq!(small.screen_rect.w, 160);
+    assert_eq!(small.screen_rect.h, 144);
+
+    let medium = layout(Rect::new(0, 0, 640, 560));
+    assert_eq!(medium.scale, 2);
+    assert_eq!(medium.screen_rect.w, 320);
+    assert_eq!(medium.screen_rect.h, 288);
+
+    let large = layout(Rect::new(0, 0, 960, 760));
+    assert_eq!(large.scale, 3);
+    assert_eq!(large.screen_rect.w, 480);
+    assert_eq!(large.screen_rect.h, 432);
+}
+
+#[test]
+fn cycle_helper_callout_covers_all_four_modes_and_black_overhang() {
+    let mut frame = EventFrame::empty();
+    // Scanline 10 has a bare Mode 0 start (254); scanline 20 extends Mode 3 to dot 304.
+    frame.mode0_start[10] = 254;
+    frame.mode0_start[20] = 304;
+
+    // Mode 2: negative offset from start of Mode 3, Next = dots until Mode 3.
+    let m2 = callout_for_dot(&frame, 10, 54);
+    assert_eq!(m2.mode, 2);
+    assert_eq!(m2.relative_dot, 54 - MODE3_START_DOT);
+    assert_eq!(m2.next_dots, MODE3_START_DOT - 54);
+
+    // Mode 3: screen-relative offset 0..159, Next = dots until scanline's Mode 0.
+    let m3 = callout_for_dot(&frame, 20, 194);
+    assert_eq!(m3.mode, 3);
+    assert!((0..160).contains(&m3.relative_dot));
+    assert_eq!(m3.next_dots, 304 - 194);
+
+    // Mode 0: positive offset from start of Mode 3, Next = dots until 456.
+    let m0 = callout_for_dot(&frame, 20, 320);
+    assert_eq!(m0.mode, 0);
+    assert_eq!(m0.relative_dot, 320 - MODE3_START_DOT);
+    assert_eq!(m0.next_dots, SCANLINE_DOTS - 320);
+
+    // Mode 1 (VBlank): offset from start of VBlank, Next = dots until 4560.
+    let m1 = callout_for_dot(&frame, 146, 100);
+    assert_eq!(m1.mode, 1);
+    assert_eq!(m1.relative_dot, 2 * SCANLINE_DOTS + 100);
+    assert_eq!(m1.next_dots, VBLANK_TOTAL_DOTS - (2 * SCANLINE_DOTS + 100));
+
+    // Per-scanline Mode 0 shift: scanline 20 starts further right than scanline 10.
+    let layout_info = layout(Rect::new(0, 0, 640, 560));
+    let start_line10 = hblank_start_x(&frame, &layout_info, 10);
+    let start_line20 = hblank_start_x(&frame, &layout_info, 20);
+    assert_eq!(start_line10, layout_info.hblank_rect.x);
+    assert!(
+        start_line20 > start_line10,
+        "extended Mode 3 shifts Mode 0 start right"
+    );
+
+    // Hovering inside the black overhang on scanline 20 reports Mode 3 + dots until Mode 0.
+    let overhang_x = (start_line10 + start_line20) / 2;
+    let overhang_y = layout_info.screen_rect.y + 20 * layout_info.scale + 1;
+    let overhang_callout =
+        callout_at_cursor(&frame, &layout_info, overhang_x, overhang_y).expect("overhang callout");
+    assert_eq!(overhang_callout.mode, 3);
+    assert!(overhang_callout.relative_dot >= BASE_MODE0_START_DOT - MODE3_START_DOT);
+    assert!(overhang_callout.next_dots > 0);
+}
+
+#[test]
+fn pc_formatting_uses_symbols_and_banked_fallbacks() {
+    let symbols = SymbolTable::parse("00:0150 MainLoop\n02:4010 DrawSprites");
+    assert_eq!(format_pc(&symbols, 0, 0x0150), "MainLoop");
+    assert_eq!(format_pc(&symbols, 0, 0x0154), "MainLoop+4");
+    assert_eq!(format_pc(&symbols, 2, 0x4010), "DrawSprites");
+    assert_eq!(format_pc(&symbols, 1, 0x4010), "ROM01:4010");
+    assert_eq!(format_pc(&symbols, 0, 0xFF84), "HRAM:FF84");
+}
+
+#[test]
+fn details_are_maximally_abbreviated() {
+    let dma = sample_event(
+        147,
+        394,
+        EventKind::Dma,
+        EventAccess::Write,
+        0xFF46,
+        (Some(0x00), Some(0xC4)),
+        EventDetail::Dma {
+            source: 0xC400,
+            dest: 0xFE00,
+        },
+    );
+    assert_eq!(format_details(&dma), "C400->FE00");
+
+    let hdma = sample_event(
+        10,
+        260,
+        EventKind::Hdma5,
+        EventAccess::Write,
+        0xFF55,
+        (Some(0xFF), Some(0x80)),
+        EventDetail::Hdma {
+            source: 0xC000,
+            dest: 0x8000,
+            bytes: 16,
+            hblank: true,
+        },
+    );
+    assert_eq!(format_details(&hdma), "H:C000->8000 16B");
+
+    let lcdc_read = sample_event(
+        19,
+        110,
+        EventKind::Lcdc,
+        EventAccess::Read,
+        0xFF40,
+        (Some(0xE3), None),
+        EventDetail::None,
+    );
+    assert_eq!(format_details(&lcdc_read), "Read");
+
+    let lcdc_write = sample_event(
+        19,
+        114,
+        EventKind::Lcdc,
+        EventAccess::Write,
+        0xFF40,
+        (Some(0xE3), Some(0x00)),
+        EventDetail::None,
+    );
+    assert_eq!(format_details(&lcdc_write), "Write");
+
+    let wram_write = sample_event(
+        1,
+        286,
+        EventKind::Wram,
+        EventAccess::Write,
+        0xC0EC,
+        (Some(0x03), Some(0x04)),
+        EventDetail::None,
+    );
+    assert_eq!(format_details(&wram_write), "Write C0EC");
+}
+
+#[test]
+fn clicking_settings_button_and_event_dots_behave_as_expected() {
+    let area = Rect::new(0, 0, 640, 560);
+    let layout_info = layout(area);
+    let mut state = EventViewerState::default();
+
+    let btn_x = layout_info.settings_button.x + 4;
+    let btn_y = layout_info.settings_button.y + 4;
+    assert_eq!(
+        events::on_click(&mut state, None, area, btn_x, btn_y),
+        EventClickAction::ToggleSettingsWindow
+    );
+
+    let mut frame = EventFrame::empty();
+    for index in 0..30u16 {
+        frame.events.push(sample_event(
+            1,
+            20 + index * 2,
+            EventKind::Lcdc,
+            EventAccess::Write,
+            0xFF40,
+            (Some(0x91), Some(0x91)),
+            EventDetail::None,
+        ));
+    }
+    frame.events.push(sample_event(
+        147,
+        200,
+        EventKind::Dma,
+        EventAccess::Write,
+        0xFF46,
+        (Some(0x00), Some(0xC0)),
+        EventDetail::Dma {
+            source: 0xC000,
+            dest: 0xFE00,
+        },
+    ));
+
+    let (dot_x, dot_y) = event_dot_position(&frame, &layout_info, 147, 200);
+    assert_eq!(
+        hovered_event_dot(&frame, &frame.events, &layout_info, dot_x, dot_y),
+        Some((147, 200))
+    );
+    assert_eq!(
+        events::on_click(&mut state, Some(&frame), area, dot_x, dot_y),
+        EventClickAction::Redraw
+    );
+    assert!(
+        state.table_scroll > 0,
+        "clicking a lower event scrolls table"
+    );
+}
+
+#[test]
+fn settings_window_toggles_frame_reads_groups_and_children() {
+    let area = Rect::new(0, 0, 230, 480);
+    let settings_layout = settings::layout(area);
+    let mut state = settings::EventSettingsState::default();
+    assert_eq!(state.settings.frame_choice, EventFrameChoice::Prev);
+    assert!(state.settings.show_reads);
+    assert!(state.settings.is_group_all_enabled(EventGroup::Ppu));
+
+    // Click "Curr" radio button.
+    let curr_rect = settings_layout.frame_radios[1];
+    assert!(settings::on_click(
+        &mut state,
+        area,
+        curr_rect.x + 2,
+        curr_rect.y + 2
+    ));
+    assert_eq!(state.settings.frame_choice, EventFrameChoice::Curr);
+
+    // Click "Show Reads" checkbox.
+    assert!(settings::on_click(
+        &mut state,
+        area,
+        settings_layout.show_reads_box.x + 2,
+        settings_layout.show_reads_box.y + 2
+    ));
+    assert!(!state.settings.show_reads);
+
+    // Click PPU group row (right of the collapse marker) to toggle all PPU events off.
+    let ppu_row_y = settings_layout.tree_body.y + 4;
+    assert!(settings::on_click(
+        &mut state,
+        area,
+        settings_layout.tree_body.x + 24,
+        ppu_row_y
+    ));
+    assert!(!state.settings.is_enabled(EventKind::Lcdc));
+    assert!(!state.settings.is_group_all_enabled(EventGroup::Ppu));
+
+    // Click PPU collapse marker on the left edge -> hides PPU's 22 children.
+    let before_rows = settings::tree_rows(&state.settings).len();
+    assert!(settings::on_click(
+        &mut state,
+        area,
+        settings_layout.tree_body.x + 6,
+        ppu_row_y
+    ));
+    let after_rows = settings::tree_rows(&state.settings).len();
+    assert_eq!(before_rows - after_rows, EventGroup::Ppu.kinds().len());
+}
+
+#[test]
+fn render_event_viewer_and_settings_draw_without_panic() {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x0100..0x0107].copy_from_slice(&[0x3E, 0x05, 0xE0, 0x43, 0xEA, 0x00, 0xC0]);
+    let mut gb = GameBoy::new(Model::Dmg, rom).unwrap();
+    gb.set_event_logging(true);
+    gb.run_frame();
+    gb.run_frame();
+
+    let (w, h) = (640usize, 560usize);
+    let mut buf = vec![0u32; w * h];
+    let mut state = EventViewerState {
+        symbols: Rc::new(SymbolTable::parse("00:0100 Entry")),
+        ..EventViewerState::default()
+    };
+    let area = Rect::new(0, 0, w as i32, h as i32);
+    let layout_info = layout(area);
+    state.hover_canvas = Some((
+        layout_info.screen_rect.x + 20,
+        layout_info.screen_rect.y + 20,
+    ));
+
+    {
+        let mut canvas = Canvas::new(&mut buf, w, h);
+        render::render_event_viewer(&gb, &mut canvas, area, &Theme::BGB, &state);
+    }
+    // Verify Mode 2 yellow and Mode 1 blue strips actually rendered.
+    let m2_idx =
+        (layout_info.mode2_rect.y as usize + 4) * w + (layout_info.mode2_rect.x as usize + 4);
+    assert_eq!(buf[m2_idx], 0x00F0_CB48, "Mode 2 area filled yellow");
+
+    // Verify Settings window renders cleanly too.
+    let (sw, sh) = (230usize, 480usize);
+    let mut sbuf = vec![0u32; sw * sh];
+    let sstate = settings::EventSettingsState::default();
+    {
+        let mut canvas = Canvas::new(&mut sbuf, sw, sh);
+        settings::render_settings(
+            &mut canvas,
+            Rect::new(0, 0, sw as i32, sh as i32),
+            &Theme::BGB,
+            &sstate,
+        );
+    }
+    assert!(sbuf.contains(&Theme::BGB.text), "Settings text rendered");
+    let _ = EventSettings::default();
+}

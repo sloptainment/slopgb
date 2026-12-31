@@ -57,9 +57,9 @@ pub use cartridge::GgPatch;
 pub use cartridge::Cartridge;
 #[doc(hidden)]
 pub use cpu::{Bus, Cpu};
-pub use interconnect::CdlRange;
 #[doc(hidden)]
 pub use interconnect::Interconnect;
+pub use interconnect::{CdlRange, EventAccess, EventDetail, EventFrame, EventKind, HardwareEvent};
 
 /// Screen width in pixels.
 pub const SCREEN_W: usize = 160;
@@ -409,12 +409,14 @@ impl GameBoy {
             // returned address is the watched location. Always `None` when no
             // watchpoint is set, so this is inert on a plain run.
             if let Some(addr) = self.bus.take_watch_hit() {
+                self.bus.event_log_breakpoint(addr);
                 return Some(addr);
             }
             // Profiler break mode: halt on an address's first execution (MB5).
             // Always `None` unless break mode is armed, so this is inert
             // otherwise.
             if let Some(addr) = self.bus.take_prof_break_hit() {
+                self.bus.event_log_breakpoint(addr);
                 return Some(addr);
             }
             // Exception break (Options → Exceptions): halt on an armed
@@ -428,6 +430,7 @@ impl GameBoy {
                 .iter()
                 .any(|&(a, bank)| a == pc && bank.is_none_or(|b| self.rom_bank() as u16 == b))
             {
+                self.bus.event_log_breakpoint(pc);
                 return Some(pc);
             }
             // Lockstep serial stall: yield to the frontend pump (golden-safe —

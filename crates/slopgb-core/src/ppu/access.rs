@@ -178,6 +178,13 @@ impl Ppu {
         (self.line, self.dot)
     }
 
+    /// The scanline dot where Mode 3 transitioned to Mode 0 on the current
+    /// line, or `0` while still before Mode 0. Pure accessor for the opt-in
+    /// Event Viewer log.
+    pub(crate) fn mode0_flip_dot(&self) -> u16 {
+        self.flip_dot
+    }
+
     /// Whether the PPU is on the LCD-enable glitch line (452 dots, dot-82
     /// pipe). The SCX write-strobe staging commits immediately there rather than
     /// deferring — the glitch line's render geometry carries its own calibrated

@@ -32,8 +32,9 @@ fn menubar_rects_tile_the_bar_left_to_right() {
 fn each_bar_menu_has_the_captured_item_count() {
     let l = DebuggerLayout::for_size(AREA.w, AREA.h);
     let st = DebuggerState::default();
-    // Run is the bgb-captured 18 + slopgb's 2 reverse-execution items appended.
-    let counts = [16, 5, 20, 11, 11, 5]; // File, Search, Run, Debug, Window, Profiler
+    // Run is the bgb-captured 18 + slopgb's 2 reverse-execution items appended;
+    // Window is the bgb-captured 11 + slopgb's Event viewer appended.
+    let counts = [16, 5, 20, 11, 12, 5]; // File, Search, Run, Debug, Window, Profiler
     for (idx, &n) in counts.iter().enumerate() {
         let m = menubar_menu(idx, l.menu, &st, 0x0100);
         assert_eq!(m.items.len(), n, "menu {idx} item count");
@@ -265,6 +266,13 @@ fn window_menu_wires_the_viewer_toggles() {
         click_menubar_item(4, 7),
         Some(MenuOutcome::Command(Action::ToggleTool(ToolWindow::IoMap))),
         "IO map toggles its window"
+    );
+    assert_eq!(
+        click_menubar_item(4, 11),
+        Some(MenuOutcome::Command(Action::ToggleTool(
+            ToolWindow::EventViewer
+        ))),
+        "Event viewer toggles its window"
     );
     // Options (F11) is not built yet — stays greyed.
     assert_eq!(click_menubar_item(4, 4), None, "Options greyed");

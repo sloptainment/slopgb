@@ -233,6 +233,8 @@ pub enum SubChoice {
     SoundChannel(u8),
     /// Other → "VRAM viewer": open the VRAM tool window.
     OpenVram,
+    /// Other → "Event viewer": open the Event Viewer tool window.
+    OpenEvents,
     /// Other → "Cart info": show the cartridge-header info box.
     CartInfo,
     /// Other → "System info": show the emulated-model info box.
@@ -480,6 +482,7 @@ fn other_items() -> Vec<(MenuItem, Option<SubChoice>)> {
         greyed("debug mode enabled: *"),
         greyed("Close screen"),
         live("About...", SubChoice::About),
+        live("Event viewer", SubChoice::OpenEvents),
     ]
 }
 

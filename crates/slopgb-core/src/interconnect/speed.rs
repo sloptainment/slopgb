@@ -216,6 +216,7 @@ impl Interconnect {
             2..=4 if self.model.is_cgb() => self.irq.acked_at_divider_edge = mask,
             _ => {}
         }
+        self.event_log_irq(bit);
     }
 
     /// `Bus::pending_at_halt_prefetch`: HALT's entry decision is the sample

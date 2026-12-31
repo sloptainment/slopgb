@@ -288,6 +288,10 @@ fn window_menu() -> Vec<(MenuItem, MenuChoice)> {
         disabled("screen"),
         dis_sc("joypads", "Ctrl+K"),
         disabled("debug messages"),
+        (
+            MenuItem::new("Event viewer"),
+            MenuChoice::Command(Action::ToggleTool(ToolWindow::EventViewer)),
+        ),
     ]
 }
 

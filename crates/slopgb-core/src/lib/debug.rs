@@ -190,4 +190,23 @@ impl GameBoy {
     pub fn ppu_window_started(&self) -> bool {
         self.bus.ppu().window_started()
     }
+
+    /// Enable or disable per-frame Event Viewer logging. Off by default and
+    /// never enabled on a golden/test path, so it is golden-safe.
+    pub fn set_event_logging(&mut self, enabled: bool) {
+        self.bus.set_event_logging(enabled);
+    }
+
+    /// Whether per-frame Event Viewer logging is enabled.
+    #[must_use]
+    pub fn event_logging(&self) -> bool {
+        self.bus.event_logging()
+    }
+
+    /// Read-only `(prev, curr)` event frames for the Event Viewer window, or
+    /// `None` when logging is off.
+    #[must_use]
+    pub fn event_frames(&self) -> Option<(&EventFrame, &EventFrame)> {
+        self.bus.event_frames()
+    }
 }

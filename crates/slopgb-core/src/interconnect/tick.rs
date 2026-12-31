@@ -61,6 +61,7 @@ impl Interconnect {
     pub(super) fn fold_ppu_events(&mut self, ppu_if: u8, cc: u8) {
         self.irq_fold_ppu(ppu_if, cc);
         self.vram_dma_hblank_level(cc);
+        self.event_log_ppu_dot();
     }
 
     /// Gate (true) or ungate (false) the CPU core clock (HALT/STOP).
@@ -78,6 +79,7 @@ impl Interconnect {
         self.irq_halt_gate_changed(halted);
         if halted {
             self.vram_dma_halt_enter();
+            self.event_log_halt();
         }
         self.engage_halt_gate(halted);
         if !halted {

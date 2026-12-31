@@ -479,6 +479,7 @@ fn other_submenu_has_the_captured_rows_live_and_greyed() {
             "debug mode enabled: *",
             "Close screen",
             "About...",
+            "Event viewer",
         ]
     );
     assert_eq!(s.choices[0], Some(SubChoice::CartInfo));
@@ -487,6 +488,7 @@ fn other_submenu_has_the_captured_rows_live_and_greyed() {
     assert_eq!(s.choices[3], Some(SubChoice::ImportBgb));
     assert_eq!(s.choices[4], Some(SubChoice::ExportBgb));
     assert_eq!(s.choices[10], Some(SubChoice::About));
+    assert_eq!(s.choices[11], Some(SubChoice::OpenEvents));
     // The not-built rows are greyed with no choice.
     for i in [5, 6, 7, 8, 9] {
         assert!(!s.items[i].enabled, "row {i} greyed");
