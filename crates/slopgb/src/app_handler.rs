@@ -207,10 +207,7 @@ impl ApplicationHandler for App {
                 WindowEvent::CursorLeft { .. } => self.tools.on_cursor_left(window_id),
                 // Mouse wheel scrolls the debugger memory pane (bgb).
                 WindowEvent::MouseWheel { delta, .. } => {
-                    let lines = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
-                    };
+                    let lines = wheel_lines(delta);
                     self.tools.on_wheel(window_id, lines, &self.session.gb);
                 }
                 WindowEvent::MouseInput {
@@ -361,6 +358,17 @@ impl ApplicationHandler for App {
                 ..
             } if matches!(button, MouseButton::Left | MouseButton::Right) => {
                 self.on_game_click(button, event_loop);
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.file_picker.is_some() => {
+                let (px, py) = self.game_cursor;
+                let lines = wheel_lines(delta);
+                if self
+                    .file_picker
+                    .as_mut()
+                    .is_some_and(|fp| fp.on_wheel(px, py, lines))
+                {
+                    self.request_game_redraw();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_key(event_loop, &event, Focus::Game)
@@ -536,5 +544,13 @@ impl ApplicationHandler for App {
             self.session.gb.set_record_channels(false);
             self.save_channel_recordings(&chans);
         }
+    }
+}
+
+/// Convert a winit scroll delta to vertical line units (`> 0` = wheel up).
+fn wheel_lines(delta: MouseScrollDelta) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
     }
 }

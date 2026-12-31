@@ -36,28 +36,33 @@ impl Picker {
     /// page size. Takes `&mut self` because a picker is a live widget: the host
     /// calls this once per frame with its actual row count, which is exactly
     /// when the page size is known (and a visible tree syncs to `cwd`).
-    // ponytail: visible() is re-sorted here and again inside clamp_scroll — two
-    // sorts/frame on a directory listing, trivially cheap; revisit only if a
-    // huge dir ever shows up on a profile.
     pub fn view(&mut self, viewport_rows: usize) -> View {
         self.viewport = viewport_rows.max(1);
-        self.clamp_scroll();
         let places = self.places_view();
         let tree = self.tree_view();
-        let visible = self.visible();
-        let total = visible.len();
-        let offset = self.offset;
-        let end = (offset + self.viewport).min(total);
-        let rows: Vec<Row> = visible[offset..end]
-            .iter()
-            .map(|e| Row {
-                name: e.name.clone(),
-                is_dir: e.is_dir,
-                size: fmt_size(e.size),
-                mtime: fmt_mtime(e.mtime),
-            })
-            .collect();
-        let highlight = self.sel.checked_sub(offset).filter(|h| *h < rows.len());
+        let (rows, highlight, offset, total, status) = {
+            let visible = self.visible();
+            let total = visible.len();
+            let offset = if self.free_scroll {
+                self.offset.min(total.saturating_sub(self.viewport))
+            } else {
+                scroll_offset(self.sel, self.offset, self.viewport, total)
+            };
+            let end = (offset + self.viewport).min(total);
+            let rows: Vec<Row> = visible[offset..end]
+                .iter()
+                .map(|e| Row {
+                    name: e.name.clone(),
+                    is_dir: e.is_dir,
+                    size: fmt_size(e.size),
+                    mtime: fmt_mtime(e.mtime),
+                })
+                .collect();
+            let highlight = self.sel.checked_sub(offset).filter(|h| *h < rows.len());
+            let status = self.status_line(&visible);
+            (rows, highlight, offset, total, status)
+        };
+        self.offset = offset;
         View {
             title: self.title.clone(),
             path_bar: if self.focus == Focus::PathBar {
@@ -74,7 +79,7 @@ impl Picker {
             total,
             places,
             tree,
-            status: self.status_line(&visible),
+            status,
             error: self.error,
             save_name: (self.mode == Mode::Save).then(|| self.save_name.clone()),
             overwrite_pending: self.overwrite_pending,

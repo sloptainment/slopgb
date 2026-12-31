@@ -132,3 +132,25 @@ fn place_layout_puts_one_header_per_section() {
     );
     assert!(place_layout(&[]).is_empty());
 }
+
+#[test]
+fn wheel_scroll_scrolls_places_without_snapping_back_to_cwd() {
+    let mut picker = picker();
+    picker.set_panes(4, 0);
+    let initial = picker.view(5);
+    assert_eq!(initial.places.offset, 3);
+    assert_eq!(initial.places.highlight, Some(3));
+
+    picker.scroll_by(Focus::Places, -3);
+    let scrolled = picker.view(5);
+    assert_eq!(scrolled.places.offset, 0);
+    assert_eq!(scrolled.places.highlight, None);
+    assert_eq!(picker.cwd(), Path::new("/home/me/roms"));
+
+    // Keyboard navigation in Places snaps the selection back into view.
+    picker.set_focus(Focus::Places);
+    assert_eq!(picker.on_key(Key::End), Outcome::None);
+    let snapped = picker.view(5);
+    assert_eq!(snapped.places.offset, 5);
+    assert_eq!(snapped.places.highlight, Some(3));
+}

@@ -8,7 +8,7 @@
 
 use winit::event::KeyEvent;
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 use crate::input::{Action, Focus};
 use crate::ui::dialog::DialogKey;
@@ -22,27 +22,35 @@ impl App {
         key: &KeyEvent,
         focus: Focus,
     ) {
-        // In the debugger, memory-nav keys (arrows / PageUp-Down) auto-repeat so a
-        // held arrow scrolls the memory pane continuously; every other key — and
-        // the same arrows in the game window, where they are the D-pad — is
-        // de-repeated (see the guards below).
-        let nav = focus == Focus::Debugger
-            && matches!(
-                key.physical_key,
-                PhysicalKey::Code(
-                    KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::PageUp | KeyCode::PageDown
-                )
-            );
-        if key.repeat && !nav {
-            return;
-        }
+        // In the debugger, memory-nav keys (arrows / PageUp-Down) auto-repeat so
+        // a held arrow scrolls the memory pane continuously. When the file
+        // picker is open on the game window, those same nav keys (without Alt,
+        // since Alt+Up is Parent) auto-repeat to scroll the focused pane. Every
+        // other key — and arrows in the game window without the picker, where
+        // they are the D-pad — is de-repeated (see the guards below).
+        let picker_nav_open = self.file_picker.is_some()
+            && self.key_wizard.is_none()
+            && self.gamepad_wizard.is_none()
+            && self.path_dialog.is_none();
+        let nav = match key.physical_key {
+            PhysicalKey::Code(code) => {
+                is_nav_repeat_key(focus, picker_nav_open, code, self.modifiers)
+            }
+            _ => false,
+        };
         // Platform-independent key-repeat guard: some Wayland compositors don't
         // set winit's `repeat` flag, so a held step key (F7/F3/F8) would step
-        // repeatedly. Drop a press for an already-held key; always honor releases.
-        if let PhysicalKey::Code(code) = key.physical_key
-            && !nav
-            && !input::accept_key(&mut self.held_keys, code, key.state.is_pressed())
-        {
+        // repeatedly. Track physical holds so Wayland repeats are still caught
+        // (and passed as `repeat = true` to `file_picker`), while always
+        // honoring releases.
+        let fresh = match key.physical_key {
+            PhysicalKey::Code(code) => {
+                input::accept_key(&mut self.held_keys, code, key.state.is_pressed())
+            }
+            _ => true,
+        };
+        let repeat = key.state.is_pressed() && (key.repeat || !fresh);
+        if repeat && !nav {
             return;
         }
         // The key-rebind wizard (Joypad → "configure keyboard") is the topmost
@@ -93,7 +101,7 @@ impl App {
                 let outcome = self
                     .file_picker
                     .as_mut()
-                    .map(|fp| fp.feed_key_event(pk, key.repeat));
+                    .map(|fp| fp.feed_key_event(pk, repeat));
                 self.resolve_file_picker(outcome);
             }
             return;
@@ -297,6 +305,28 @@ impl App {
             self.persist_settings();
         }
     }
+}
+
+/// Whether `code` is allowed to auto-repeat when held: debugger memory-nav
+/// keys, or file-picker scroll keys (arrows/PageUp-Down without Alt, since
+/// Alt+Up is Parent).
+pub(crate) fn is_nav_repeat_key(
+    focus: Focus,
+    file_picker_open: bool,
+    code: KeyCode,
+    modifiers: ModifiersState,
+) -> bool {
+    let is_scroll_key = matches!(
+        code,
+        KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::PageUp | KeyCode::PageDown
+    );
+    if !is_scroll_key {
+        return false;
+    }
+    if focus == Focus::Debugger {
+        return true;
+    }
+    focus == Focus::Game && file_picker_open && !modifiers.alt_key()
 }
 
 /// Translate a winit key event into an abstract [`DialogKey`] for the modal

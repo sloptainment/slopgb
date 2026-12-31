@@ -542,3 +542,95 @@ fn the_focused_listing_highlight_uses_the_theme_selection_colour() {
         assert_eq!(px, theme.selection_bg);
     }
 }
+
+#[test]
+fn wheel_scrolls_hovered_pane_across_consecutive_events_and_clears_row_hits() {
+    let mut entries = Vec::new();
+    for index in 0..80 {
+        entries.push(file(&format!("rom_{index:02}.gb")));
+    }
+    let mut places = Vec::new();
+    for index in 0..80 {
+        places.push(slopfp::Place::at(
+            format!("/place_{index:02}"),
+            slopfp::Section::Places,
+        ));
+    }
+    let picker = Picker::with_entries(Mode::Open, "/x", entries)
+        .with_places(places)
+        .with_trash(no_trash);
+    let mut fp = FilePicker::new(PathPurpose::LoadRom, picker);
+    assert_eq!(fp.feed_key(Key::ToggleTree), Outcome::None);
+    render(&mut fp, W, H, &Theme::LIGHT);
+
+    let list_rect = rect_of(&fp, &Hit::Focus(Focus::Browse));
+    let places_rect = rect_of(&fp, &Hit::Focus(Focus::Places));
+    let row0 = rect_of(&fp, &Hit::Row(0));
+
+    // Two wheel events before the next render both scroll the listing.
+    assert!(fp.on_wheel(list_rect.x + 10, list_rect.y + 10, -1.0));
+    assert!(fp.on_wheel(list_rect.x + 10, list_rect.y + 10, -1.0));
+    // Stale row hits were dropped until the next render, so clicking where row 0
+    // used to sit cannot activate a shifted row.
+    assert_eq!(fp.on_click(row0.x + 2, row0.y + 2, true), Outcome::None);
+
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert_eq!(fp.picker.view(5).offset, 6);
+
+    // Wheel over the places pane scrolls places independently.
+    assert!(fp.on_wheel(places_rect.x + 5, places_rect.y + 5, -1.0));
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert_eq!(fp.picker.view(5).places.offset, 3);
+
+    // Wheel outside panes or with zero delta does nothing.
+    assert!(!fp.on_wheel(1, 1, -1.0));
+    assert!(!fp.on_wheel(list_rect.x + 10, list_rect.y + 10, 0.0));
+}
+
+#[test]
+fn wheel_is_ignored_while_a_prompt_is_open() {
+    let mut entries = Vec::new();
+    for index in 0..40 {
+        entries.push(file(&format!("rom_{index:02}.gb")));
+    }
+    let mut fp = picker_with(Mode::Open, entries);
+    render(&mut fp, W, H, &Theme::LIGHT);
+    let list_rect = rect_of(&fp, &Hit::Focus(Focus::Browse));
+
+    assert_eq!(fp.feed_key(Key::NewFolder), Outcome::None);
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert!(!fp.on_wheel(list_rect.x + 10, list_rect.y + 10, -1.0));
+}
+
+#[test]
+fn nav_repeat_gate_allows_scroll_keys_in_picker_only_without_alt() {
+    use crate::app_keys::is_nav_repeat_key;
+    use crate::input::Focus as AppFocus;
+
+    let none = ModifiersState::empty();
+    let alt = ModifiersState::ALT;
+
+    for code in [
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+    ] {
+        assert!(is_nav_repeat_key(AppFocus::Game, true, code, none));
+        assert!(!is_nav_repeat_key(AppFocus::Game, true, code, alt));
+        assert!(!is_nav_repeat_key(AppFocus::Game, false, code, none));
+        assert!(is_nav_repeat_key(AppFocus::Debugger, false, code, none));
+    }
+    assert!(!is_nav_repeat_key(
+        AppFocus::Game,
+        true,
+        KeyCode::Enter,
+        none
+    ));
+    assert!(!is_nav_repeat_key(
+        AppFocus::Game,
+        true,
+        KeyCode::Delete,
+        none
+    ));
+}

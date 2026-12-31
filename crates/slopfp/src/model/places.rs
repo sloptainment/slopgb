@@ -44,9 +44,13 @@ impl Picker {
                 self.open_place(sel);
                 return Outcome::None;
             }
-            Key::Delete => return self.remove_bookmark_at(sel),
+            Key::Delete => {
+                self.places_scroll.free_scroll = false;
+                return self.remove_bookmark_at(sel);
+            }
             _ => return Outcome::None,
         };
+        self.places_scroll.free_scroll = false;
         Outcome::None
     }
 
@@ -63,6 +67,7 @@ impl Picker {
         let places = self.all_places();
         if let Some(Some(i)) = place_layout(&places).get(row).copied() {
             self.places_scroll.sel = i;
+            self.places_scroll.free_scroll = false;
             self.set_focus(Focus::Places);
             self.open_place(i);
         }
@@ -109,20 +114,29 @@ impl Picker {
         let layout = place_layout(&places);
         if self.focus != Focus::Places {
             if let Some(i) = places.iter().position(|p| p.path == self.cwd) {
-                self.places_scroll.sel = i;
+                if self.places_scroll.sel != i {
+                    self.places_scroll.sel = i;
+                    self.places_scroll.free_scroll = false;
+                }
             }
         }
         let sel = self.places_scroll.sel.min(places.len().saturating_sub(1));
         self.places_scroll.sel = sel;
         let sel_row = layout.iter().position(|r| *r == Some(sel)).unwrap_or(0);
-        // Keep a section's header in view when its first place is selected.
-        let anchor = if sel_row > 0 && layout[sel_row - 1].is_none() {
-            sel_row - 1
+        let offset = if self.places_scroll.free_scroll {
+            self.places_scroll
+                .offset
+                .min(layout.len().saturating_sub(rows))
         } else {
-            sel_row
+            // Keep a section's header in view when its first place is selected.
+            let anchor = if sel_row > 0 && layout[sel_row - 1].is_none() {
+                sel_row - 1
+            } else {
+                sel_row
+            };
+            let offset = scroll_offset(anchor, self.places_scroll.offset, rows, layout.len());
+            scroll_offset(sel_row, offset, rows, layout.len())
         };
-        let offset = scroll_offset(anchor, self.places_scroll.offset, rows, layout.len());
-        let offset = scroll_offset(sel_row, offset, rows, layout.len());
         self.places_scroll.offset = offset;
         let end = (offset + rows).min(layout.len());
         let shown =

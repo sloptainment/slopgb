@@ -504,6 +504,45 @@ fn view_reflects_state() {
     assert_eq!(v.highlight.map(|h| h + v.offset), Some(p.sel));
 }
 
+#[test]
+fn wheel_scroll_moves_listing_offset_without_changing_selection() {
+    let entries: Vec<Entry> = (0..12)
+        .map(|index| file(&format!("f{index:02}"), 1, 1))
+        .collect();
+    let mut picker = Picker::with_entries(Mode::Open, "/x", entries);
+    let initial = picker.view(4);
+    assert_eq!(initial.offset, 0);
+    assert_eq!(initial.highlight, Some(0));
+
+    picker.scroll_by(Focus::Browse, 3);
+    let scrolled = picker.view(4);
+    assert_eq!(scrolled.offset, 3);
+    assert_eq!(scrolled.highlight, None, "selection scrolled off-window");
+    assert_eq!(picker.sel, 0);
+
+    // Clamps at bottom and top bounds.
+    picker.scroll_by(Focus::Browse, 100);
+    assert_eq!(picker.view(4).offset, 8);
+    picker.scroll_by(Focus::Browse, -100);
+    assert_eq!(picker.view(4).offset, 0);
+    assert_eq!(picker.view(4).highlight, Some(0));
+
+    // Ignored when a prompt is open.
+    picker.scroll_by(Focus::Browse, 5);
+    assert_eq!(picker.view(4).offset, 5);
+    assert_eq!(picker.on_key(Key::NewFolder), Outcome::None);
+    picker.scroll_by(Focus::Browse, -3);
+    assert_eq!(picker.view(4).offset, 5);
+    assert_eq!(picker.on_key(Key::Cancel), Outcome::None);
+
+    // Next keyboard move snaps the selection back into view.
+    assert_eq!(picker.on_key(Key::Down), Outcome::None);
+    let after_key = picker.view(4);
+    assert_eq!(picker.sel, 1);
+    assert_eq!(after_key.offset, 1);
+    assert_eq!(after_key.highlight, Some(0));
+}
+
 // ---- extension() free helper -------------------------------------------------
 
 #[test]

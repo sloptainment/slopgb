@@ -188,8 +188,8 @@ listing was read (the disk is checked at submit).
 
 ## Limitations
 
-- No mouse-wheel scrolling and no scrollbars: the panes scroll with the
-  keyboard selection (and clicks).
+- No scrollbars: the panes scroll with the mouse wheel, keyboard selection,
+  and clicks. Holding Up / Down / PageUp / PageDown repeats to scroll.
 - Single selection: operations act on one entry.
 - File operations run synchronously; a huge copy blocks the UI until done,
   and a failure part-way leaves what was copied.

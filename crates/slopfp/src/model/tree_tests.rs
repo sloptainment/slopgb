@@ -177,3 +177,29 @@ fn tree_left_collapses_an_open_node() {
     assert!(!p.tree.nodes[2].expanded);
     assert_eq!(p.tree.nodes.len(), 5);
 }
+
+#[test]
+fn wheel_scroll_scrolls_tree_without_navigating_and_snaps_on_key() {
+    let mut picker = picker_with_tree();
+    picker.set_panes(0, 3);
+    let initial = picker.view(5);
+    assert_eq!(initial.tree.offset, 1);
+    assert_eq!(initial.tree.highlight, Some(2));
+
+    picker.scroll_by(Focus::Tree, 2);
+    let scrolled = picker.view(5);
+    assert_eq!(scrolled.tree.offset, 3);
+    assert_eq!(scrolled.tree.highlight, Some(0));
+    assert_eq!(picker.cwd(), Path::new("/home/alice/roms"));
+
+    picker.scroll_by(Focus::Tree, -3);
+    let top = picker.view(5);
+    assert_eq!(top.tree.offset, 0);
+    assert_eq!(top.tree.highlight, None);
+
+    // Selecting/moving in the tree snaps the selection back into view.
+    picker.set_focus(Focus::Tree);
+    assert_eq!(picker.on_key(Key::Left), Outcome::None);
+    let snapped = picker.view(5);
+    assert!(snapped.tree.highlight.is_some());
+}

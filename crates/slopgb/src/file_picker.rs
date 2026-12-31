@@ -97,6 +97,37 @@ impl FilePicker {
         self.feed_key(key)
     }
 
+    /// Scroll the pane under `(px, py)` by `y_lines` (`y_lines` > 0 = wheel up
+    /// toward earlier rows, matching [`crate::toolwin::ToolWindows::on_wheel`]).
+    /// Returns whether a pane was hit and scrolled so the caller knows to
+    /// redraw. Drops stale row hits while keeping pane bounds so consecutive
+    /// wheel events in the same frame still target the hovered pane.
+    pub(crate) fn on_wheel(&mut self, px: i32, py: i32, y_lines: f32) -> bool {
+        if self.picker.prompt_open() {
+            return false;
+        }
+        let delta = -(y_lines.round() as isize) * 3;
+        if delta == 0 {
+            return false;
+        }
+        let mut target = None;
+        for (rect, hit) in &self.hits {
+            if let Hit::Focus(pane) = hit
+                && matches!(pane, Focus::Places | Focus::Tree | Focus::Browse)
+                && rect.contains(px, py)
+            {
+                target = Some(*pane);
+                break;
+            }
+        }
+        let Some(pane) = target else {
+            return false;
+        };
+        self.hits.retain(|(_, hit)| matches!(hit, Hit::Focus(_)));
+        self.picker.scroll_by(pane, delta);
+        true
+    }
+
     /// Show a host-side failure on the picker's status line.
     pub(crate) fn report_error(&mut self, msg: impl Into<String>) {
         self.picker.report_error(msg);

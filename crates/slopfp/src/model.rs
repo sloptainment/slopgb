@@ -91,7 +91,49 @@ impl Picker {
     /// Re-clamp `offset` so the selection stays within `[offset, offset+viewport)`.
     pub(crate) fn clamp_scroll(&mut self) {
         let len = self.visible().len();
+        self.free_scroll = false;
         self.offset = scroll_offset(self.sel, self.offset, self.viewport, len);
+    }
+
+    /// Scroll `pane` (`Places`, `Tree`, or `Browse`) by `delta` rows without
+    /// moving the selection, so the highlight can scroll off-window until the
+    /// next selection or directory change snaps it back. Ignored while a prompt
+    /// is open, when `delta` is 0, or for hidden / non-scrollable panes.
+    pub fn scroll_by(&mut self, pane: Focus, delta: isize) {
+        if self.prompt.is_some() || delta == 0 {
+            return;
+        }
+        match pane {
+            Focus::Browse => {
+                let len = self.visible().len();
+                self.offset = step_offset(self.offset, delta, self.viewport, len);
+                self.free_scroll = true;
+            }
+            Focus::Places => {
+                if self.places_scroll.rows == 0 {
+                    return;
+                }
+                let len = places::place_layout(&self.all_places()).len();
+                self.places_scroll.offset = step_offset(
+                    self.places_scroll.offset,
+                    delta,
+                    self.places_scroll.rows,
+                    len,
+                );
+                self.places_scroll.free_scroll = true;
+            }
+            Focus::Tree => {
+                if !self.tree_visible() {
+                    return;
+                }
+                self.sync_tree();
+                let len = self.tree.nodes.len();
+                self.tree.scroll.offset =
+                    step_offset(self.tree.scroll.offset, delta, self.tree.scroll.rows, len);
+                self.tree.scroll.free_scroll = true;
+            }
+            Focus::PathBar | Focus::SaveName => {}
+        }
     }
 
     // ---- type-ahead -----------------------------------------------------
@@ -262,6 +304,14 @@ pub(crate) fn scroll_offset(sel: usize, offset: usize, rows: usize, len: usize) 
         offset
     };
     offset.min(len.saturating_sub(rows))
+}
+
+/// Move a scroll `offset` by `delta` rows within `[0, len.saturating_sub(rows)]`.
+pub(crate) fn step_offset(offset: usize, delta: isize, rows: usize, len: usize) -> usize {
+    let rows = rows.max(1);
+    let max_offset = len.saturating_sub(rows) as isize;
+    let current = offset.min(isize::MAX as usize) as isize;
+    current.saturating_add(delta).clamp(0, max_offset) as usize
 }
 
 /// Move a selection by `delta` within `len` rows, clamped to the ends.

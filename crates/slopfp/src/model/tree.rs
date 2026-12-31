@@ -189,7 +189,7 @@ impl Picker {
     /// Bring a visible tree in line with `cwd`: rebuild it from the roots if
     /// it was invalidated (re-opening what was open and still exists), then
     /// reveal `cwd`.
-    fn sync_tree(&mut self) {
+    pub(crate) fn sync_tree(&mut self) {
         if !self.tree_visible() || self.tree.synced.as_ref() == Some(&self.cwd) {
             return;
         }
@@ -208,6 +208,7 @@ impl Picker {
         let cwd = self.cwd.clone();
         self.tree.reveal(&cwd, &mut list, true);
         self.tree.synced = Some(cwd);
+        self.tree.scroll.free_scroll = false;
     }
 
     /// Tree focus: Up/Down/Page/Home/End select (and so navigate); Left
@@ -231,6 +232,7 @@ impl Picker {
             Key::End => len - 1,
             Key::Left if node.expanded => {
                 self.tree.collapse(sel);
+                self.tree.scroll.free_scroll = false;
                 return Outcome::None;
             }
             Key::Left => match self.tree.parent(sel) {
@@ -239,6 +241,7 @@ impl Picker {
             },
             Key::Right if !node.expanded => {
                 self.tree.expand(sel, &mut list);
+                self.tree.scroll.free_scroll = false;
                 return Outcome::None;
             }
             Key::Right
@@ -252,6 +255,7 @@ impl Picker {
             }
             Key::Enter => {
                 self.tree.toggle(sel, &mut list);
+                self.tree.scroll.free_scroll = false;
                 return Outcome::None;
             }
             _ => return Outcome::None,
@@ -263,6 +267,7 @@ impl Picker {
     /// Select node `i` and navigate to its folder.
     fn tree_select(&mut self, i: usize) {
         self.tree.scroll.sel = i;
+        self.tree.scroll.free_scroll = false;
         let path = self.tree.nodes[i].path.clone();
         self.go(path);
     }
@@ -293,7 +298,11 @@ impl Picker {
         let t = &mut self.tree;
         let len = t.nodes.len();
         t.scroll.sel = t.scroll.sel.min(len.saturating_sub(1));
-        t.scroll.offset = scroll_offset(t.scroll.sel, t.scroll.offset, t.scroll.rows, len);
+        t.scroll.offset = if t.scroll.free_scroll {
+            t.scroll.offset.min(len.saturating_sub(t.scroll.rows))
+        } else {
+            scroll_offset(t.scroll.sel, t.scroll.offset, t.scroll.rows, len)
+        };
         let (offset, end) = (t.scroll.offset, (t.scroll.offset + t.scroll.rows).min(len));
         Pane {
             rows: t.nodes[offset..end]

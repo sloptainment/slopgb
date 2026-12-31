@@ -411,6 +411,9 @@ pub(crate) struct Scroll {
     pub(crate) sel: usize,
     pub(crate) offset: usize,
     pub(crate) rows: usize,
+    /// True after a wheel scroll moves `offset` independently of `sel`; reset
+    /// when a selection or directory change snaps `sel` back into view.
+    pub(crate) free_scroll: bool,
 }
 
 /// The picker. Construct with [`Picker::new`] (reads the start dir from disk) or
@@ -427,6 +430,8 @@ pub struct Picker {
     pub(crate) sel: usize,
     /// Scroll offset into the visible list.
     pub(crate) offset: usize,
+    /// True after a wheel scroll moves `offset` independently of `sel`.
+    pub(crate) free_scroll: bool,
     /// Last `viewport_rows` seen by [`View`]; page keys use it. Defaults to 1.
     pub(crate) viewport: usize,
     pub(crate) sort_key: SortKey,
@@ -503,6 +508,7 @@ impl Picker {
             entries,
             sel: 0,
             offset: 0,
+            free_scroll: false,
             viewport: 1,
             sort_key: SortKey::Name,
             sort_dir: SortDir::Asc,

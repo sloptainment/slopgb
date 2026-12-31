@@ -44,6 +44,7 @@ impl Picker {
                 self.cwd = path;
                 self.sel = 0;
                 self.offset = 0;
+                self.free_scroll = false;
                 self.search.clear();
                 self.overwrite_pending = false;
                 self.prompt = None;
