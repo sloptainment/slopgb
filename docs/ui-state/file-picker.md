@@ -10,7 +10,7 @@ MCP port).
   places, tree, history, clipboard and prompts; the host feeds `Key`s / clicks
   and draws a `View` each frame. Disk access only in `slopfp::source`.
 - Frontend: `crates/slopgb/src/file_picker.rs` (struct, click routing, winit
-  key map, per-purpose filters) + `file_picker/{layout,chrome,panes}.rs`.
+  key map, per-purpose filters) + `file_picker/{layout,chrome,menu,panes}.rs`.
   Opened from `app_path.rs::open_file_picker`; keys arrive via
   `app_keys.rs`, clicks via `app_menu.rs::on_game_click`, drawn from
   `app_draw.rs`.
@@ -22,20 +22,40 @@ Top to bottom:
 
 | Band | Contents |
 |---|---|
-| title | the purpose's title |
-| nav | `<` back, `>` forward, `^` up, `Reload`; then breadcrumbs (click a segment to go there; a long path drops leading segments behind `..`). While the path bar has focus this is the editable path with a `_` cursor. Clicking the crumb area's blank part focuses it. |
-| toolbar | New folder, Rename, Delete, Copy, Cut, Paste, Bookmark, then toggles Tree, Hidden, All files (only when the purpose has a filter). A lit button is a toggle that is on (Bookmark lit = cwd is bookmarked). Greyed = nothing to act on. |
-| body | places, tree, listing side by side. The listing has Name / Size / Modified headers: click to sort, click again to reverse (`^` / `v` marks the sort column). Folders end in `/`. |
-| field | Save: `Save as:` name box (red `Overwrite? Enter again:` on the second-stage confirm). Open: the active filter (`Files: *.gb ...`). Then the accept button (Open / Save / Select this folder) and Cancel. With a prompt open: the name box (rename / new folder) and OK / Cancel, or Yes / No, or (permanent delete) `Delete permanently`, the answer box and Cancel. |
-| status | item count, highlighted entry + size, clipboard; or the last action's message (red on error); or the open prompt's question (red when irreversible). A prompt's refused answer (empty or invalid name, a missing `delete`) shows instead, in red, until the next key. |
-| hints | the keys for the focused pane / prompt. |
+| title | the purpose's title; at the right the `File` and `View` menu buttons |
+| nav | back, forward and up arrows (greyed = nothing there); then breadcrumbs (click a segment to go there; a long path drops leading segments behind `..`). While the path bar has focus this is the editable path with a `_` cursor. Clicking the crumb area's blank part focuses it. |
+| body | places, tree, listing side by side. The listing has Name / Size / Modified headers: click to sort, click again to reverse (an arrow marks the sort column). Folders end in `/`. |
+| name | Save only: the `Save as` box (red `Overwrite? Enter again:` on the second-stage confirm) |
+| footer | item count, highlighted entry + size, clipboard, or the last action's message (red on error); the active filter (`*.gb ...`, click for all files and back); the accept button (Open / Save / Select this folder) and Cancel. |
+| hints | the keys for the focused pane / prompt, key then label; those that don't fit are left off whole |
+
+**Menus** (`menu.rs`): each entry shows its shortcut and feeds the same key;
+a square marks a toggle that is on.
+
+| Menu | Entries |
+|---|---|
+| File | New folder, Rename, Delete; Cut, Copy, Paste; Bookmark this folder (marked = bookmarked) |
+| View | Folder tree, Hidden files, All file types (only when the purpose has a filter); Edit path, Reload |
+
+An open menu takes every click: one outside its entries only closes it. Any
+key closes it too; Esc does nothing else.
+
+**Prompts** draw as a card over the body: the question, wrapped (red when
+irreversible; a refused answer, such as an empty or invalid name or a missing
+`delete`, shows instead in red until the next key), the answer box, then OK /
+Cancel, Yes / No, or `Delete permanently` and Cancel.
+
+Menus and cards cover the listing, so the second half of a double-click that
+began on one is ignored: it can't open the row underneath.
+
+The app opens the picker with the tree hidden (`FilePicker::without_tree`).
 
 Narrow windows: the listing keeps at least 36 columns; the tree drops out
-first (below ~570 px of panel width), then places (below ~390 px). The
+first (below ~595 px of panel width), then places (below ~410 px). The
 listing drops its Modified column, then Size, before its name column gets
-narrower than 16 characters. The focused pane gets the accent frame and paints
-its highlight in `selection_bg/fg`; unfocused panes show a `border`-coloured
-bar. All colours come from `Theme` (Light / Dark / Classic, and custom); a
+narrower than 16 characters. The focused pane paints its highlight in
+`selection_bg/fg` (a side pane also gets an accent frame); unfocused panes
+show a `border`-coloured bar. All colours come from `Theme` (Light / Dark / Classic, and custom); a
 theme swap only recolours (pinned by
 `every_theme_and_size_renders_and_only_recolours`).
 
@@ -55,7 +75,7 @@ theme swap only recolours (pinned by
   anywhere reveals and selects cwd's node (a hidden or new folder on the way
   is added). Selecting a node navigates there; a folder that cannot be read
   leaves the selection on it with the error shown, so the arrows can move
-  past it. `+` / `-` is the disclosure marker (click it to toggle).
+  past it. The arrow is the disclosure marker (click it to toggle).
 - **Listing**: dirs first, then the sort key; type-ahead search (not in Save
   mode, where typing starts the file name).
 
@@ -83,7 +103,7 @@ theme swap only recolours (pinned by
 | Ctrl+Shift+N | new folder (prompted) |
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste |
 
-Toolbar buttons do the same as their key with the listing focused, whatever
+Menu entries do the same as their key with the listing focused, whatever
 had focus. While a prompt is open it takes every key, only its buttons are
 clickable, and auto-repeated keys are ignored. Every key, and every click
 once it hits something, drops the click targets of the last frame, so a

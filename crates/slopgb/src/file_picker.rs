@@ -10,14 +10,16 @@
 //! `app_keys.rs`, `app_menu.rs::on_game_click`, and the game redraw); the
 //! typed modal now handles only the non-file purposes (link / MCP port).
 //!
-//! Layout (`layout`): title, a navigation band (back / forward / up / reload
-//! and the breadcrumbs or the editable path), a toolbar, then places, tree
-//! and listing side by side (the tree, then places, drop out when the window
-//! is narrow), the field band (save name / open / select folder and cancel,
-//! or a prompt's answer), the status line and the key hints. `chrome` draws
-//! the bands, `panes` the three panes; each registers its click targets in
-//! `FilePicker::hits` for [`FilePicker::on_click`]. Behaviour lives in
-//! `slopfp`; see `docs/ui-state/file-picker.md`.
+//! Layout (`layout`): the title with the File and View menus, a navigation
+//! band (back / forward / up and the breadcrumbs or the editable path), then
+//! places, tree and listing side by side (the tree, then places, drop out
+//! when the window is narrow), the name row (Save only), and the footer
+//! (status, file filter, open / save / select folder and cancel) and the key
+//! hints. `chrome`
+//! draws the bands and the prompt card, `menu` the popups, `panes` the three
+//! panes; each registers its click targets in `FilePicker::hits` for
+//! [`FilePicker::on_click`]. Behaviour lives in `slopfp`; see
+//! `docs/ui-state/file-picker.md`.
 
 use std::path::PathBuf;
 
@@ -30,12 +32,19 @@ use crate::ui::canvas::{Canvas, Rect};
 
 mod chrome;
 mod layout;
+mod menu;
 mod panes;
+
+use menu::Menu;
 
 /// What a click on a drawn element does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Hit {
-    /// A navigation / toolbar button: focus the listing, then feed the key.
+    /// A menu button: open its popup, or close it.
+    Menu(Menu),
+    /// Anywhere outside an open menu's entries: close it.
+    CloseMenu,
+    /// A navigation button or menu entry: focus the listing, then feed the key.
     Tool(Key),
     /// A prompt's answer button: feed the key to the open prompt.
     Prompt(Key),
@@ -48,7 +57,7 @@ enum Hit {
     Row(usize),
     /// A pane's or field's blank area: focus it.
     Focus(Focus),
-    /// The field band's Open / Save / Select-this-folder button.
+    /// The footer's Open / Save / Select-this-folder button.
     Accept,
     Close,
 }
@@ -62,6 +71,11 @@ pub(crate) struct FilePicker {
     /// Every click target drawn by the last `render`, most specific first
     /// (a row before its pane's background).
     hits: Hits,
+    menu: Option<Menu>,
+    /// The last click landed on a popup (a menu or a prompt's button), which
+    /// may have uncovered the listing: the second half of a double-click
+    /// there must not open the row underneath.
+    popup_clicked: bool,
 }
 
 impl FilePicker {
@@ -71,7 +85,18 @@ impl FilePicker {
             picker,
             purpose,
             hits: Vec::new(),
+            menu: None,
+            popup_clicked: false,
         }
+    }
+
+    /// Start with the folder tree hidden (View > Folder tree, Ctrl+T).
+    #[must_use]
+    pub(crate) fn without_tree(mut self) -> Self {
+        if self.picker.tree_enabled() {
+            let _ = self.picker.on_key(Key::ToggleTree);
+        }
+        self
     }
 
     /// What an [`Outcome::Picked`] from this picker should be run as.
@@ -82,9 +107,13 @@ impl FilePicker {
 
     /// Feed a key. The click targets of the last render are dropped: the key
     /// may have opened a prompt or changed the listing, and a click landing
-    /// before the next redraw must not hit what used to be drawn there.
+    /// before the next redraw must not hit what used to be drawn there. Any
+    /// key closes an open menu; Esc does only that.
     pub(crate) fn feed_key(&mut self, key: Key) -> Outcome {
         self.hits.clear();
+        if self.menu.take().is_some() && key == Key::Cancel {
+            return Outcome::None;
+        }
         self.picker.on_key(key)
     }
 
@@ -138,7 +167,12 @@ impl FilePicker {
     /// clickable.
     pub(crate) fn render(&mut self, c: &mut Canvas, window_w: i32, window_h: i32, theme: &Theme) {
         let tree_on = self.picker.tree_enabled();
-        let lay = layout::layout(window_w, window_h, tree_on);
+        let lay = layout::layout(
+            window_w,
+            window_h,
+            tree_on,
+            self.picker.mode() == Mode::Save,
+        );
         self.picker.set_panes(
             lay.places.map_or(0, layout::pane_rows),
             lay.tree.map_or(0, layout::pane_rows),
@@ -151,9 +185,8 @@ impl FilePicker {
         // Text is clipped by the canvas, not by each band, so keep it all
         // inside the panel at small window sizes.
         let prev_clip = c.push_clip(lay.panel);
-        chrome::title(c, lay.title, &v, theme);
+        let menus = chrome::title(c, lay.title, &v, self.menu, theme, hits);
         chrome::nav(c, lay.nav, &v, theme, hits);
-        chrome::toolbar(c, lay.tools, &v, tree_on, theme, hits);
         if let Some(r) = lay.places {
             panes::places(c, r, &v.places, v.focus == Focus::Places, theme, hits);
         }
@@ -161,13 +194,22 @@ impl FilePicker {
             panes::tree(c, r, &v.tree, v.focus == Focus::Tree, theme, hits);
         }
         panes::list(c, lay.list, &v, v.focus == Focus::Browse, theme, hits);
-        chrome::field(c, lay.field, &v, self.picker.mode(), theme, hits);
-        chrome::status(c, lay.status, &v, theme);
-        chrome::hint(c, lay.hint, &v, theme);
-        c.set_clip(prev_clip);
-        if v.prompt.is_some() {
-            hits.retain(|(_, h)| matches!(h, Hit::Prompt(_)));
+        if let Some(r) = lay.name {
+            chrome::save_name(c, r, &v, theme, hits);
         }
+        chrome::footer(c, lay.footer, &v, self.picker.mode(), theme, hits);
+        chrome::hint(c, lay.hint, &v, theme);
+        if let Some(p) = &v.prompt {
+            hits.clear();
+            let top = lay.nav.bottom();
+            let body = Rect::new(lay.nav.x, top, lay.nav.w, lay.panel.bottom() - top);
+            chrome::prompt(c, body, &v, p, theme, hits);
+        } else if let Some((m, r)) = menus.into_iter().find(|(m, _)| self.menu == Some(*m)) {
+            hits.retain(|(_, h)| matches!(h, Hit::Menu(_)));
+            menu::popup(c, lay.panel, r, m, (&v, tree_on), theme, hits);
+            hits.push((Rect::new(0, 0, window_w, window_h), Hit::CloseMenu));
+        }
+        c.set_clip(prev_clip);
     }
 
     /// Route a left click at `(px, py)` to the first target under it;
@@ -175,7 +217,11 @@ impl FilePicker {
     /// target is resolved the click targets are dropped until the next
     /// render: the click may have closed a prompt or changed the listing, so
     /// a second click before the redraw must not hit what used to be drawn.
+    /// The second half of a double-click that began on a popup is ignored.
     pub(crate) fn on_click(&mut self, px: i32, py: i32, double: bool) -> Outcome {
+        if std::mem::take(&mut self.popup_clicked) && double {
+            return Outcome::None;
+        }
         let Some(hit) = self
             .hits
             .iter()
@@ -185,8 +231,12 @@ impl FilePicker {
             return Outcome::None;
         };
         self.hits.clear();
+        let menu = self.menu.take();
+        self.popup_clicked = menu.is_some() || matches!(hit, Hit::Menu(_) | Hit::Prompt(_));
         let p = &mut self.picker;
         match hit {
+            Hit::Menu(m) => self.menu = (menu != Some(m)).then_some(m),
+            Hit::CloseMenu => {}
             Hit::Tool(key) => {
                 p.set_focus(Focus::Browse);
                 return p.on_key(key);
@@ -206,7 +256,7 @@ impl FilePicker {
         Outcome::None
     }
 
-    /// The field band's main button: Open = Enter on the highlighted entry,
+    /// The footer's main button: Open = Enter on the highlighted entry,
     /// Save = Enter in the name field, Directory = pick the current folder.
     fn accept(&mut self) -> Outcome {
         let p = &mut self.picker;
@@ -244,8 +294,8 @@ pub(crate) fn filters(purpose: PathPurpose) -> &'static [&'static str] {
 /// Translate a winit key into the picker's semantic [`Key`], mirroring
 /// `main::dialog_key_from` (the typed-modal translator this picker sits
 /// alongside). `text` is the winit `KeyEvent::text` (a printable char, if
-/// any); `mods` gates the Ctrl / Alt / Shift shortcuts listed on the hint
-/// line drawn by `chrome::hint`.
+/// any); `mods` gates the Ctrl / Alt / Shift shortcuts, most of which
+/// the menus list (`menu`).
 #[must_use]
 pub(crate) fn winit_key_to_picker(
     code: KeyCode,

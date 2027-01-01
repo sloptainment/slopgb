@@ -134,7 +134,7 @@ impl App {
             .with_title(title)
             .with_recent(recent_dirs(&self.recent))
             .with_bookmarks(self.bookmarks.clone());
-        self.file_picker = Some(FilePicker::new(purpose, picker));
+        self.file_picker = Some(FilePicker::new(purpose, picker).without_tree());
         // Reset the double-click timer: a stale click from a previous picker
         // session (same screen spot, still inside the double-click window)
         // must never combine with the first click of this new session.
