@@ -13,12 +13,11 @@
 //! Layout (`layout`): the title with the File and View menus, a navigation
 //! band (back / forward / up and the breadcrumbs or the editable path), then
 //! places, tree and listing side by side (the tree, then places, drop out
-//! when the window is narrow), the name row (Save only), and the footer
-//! (status, file filter, open / save / select folder and cancel) and the key
-//! hints. `chrome`
-//! draws the bands and the prompt card, `menu` the popups, `panes` the three
-//! panes; each registers its click targets in `FilePicker::hits` for
-//! [`FilePicker::on_click`]. Behaviour lives in `slopfp`; see
+//! when the window is narrow), the name row (Save only), the footer (status,
+//! file filter, open / save / select folder and cancel), and the key hints.
+//! `chrome` draws the bands and the prompt card, `menu` the popups, `panes`
+//! the three panes; each registers its click targets in `FilePicker::hits`
+//! for [`FilePicker::on_click`]. Behaviour lives in `slopfp`; see
 //! `docs/ui-state/file-picker.md`.
 
 use std::path::PathBuf;
@@ -35,7 +34,7 @@ mod layout;
 mod menu;
 mod panes;
 
-use menu::Menu;
+use menu::{Menu, OpenMenu};
 
 /// What a click on a drawn element does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +70,7 @@ pub(crate) struct FilePicker {
     /// Every click target drawn by the last `render`, most specific first
     /// (a row before its pane's background).
     hits: Hits,
-    menu: Option<Menu>,
+    menu: Option<OpenMenu>,
     /// The last click landed on a popup (a menu or a prompt's button), which
     /// may have uncovered the listing: the second half of a double-click
     /// there must not open the row underneath.
@@ -90,15 +89,6 @@ impl FilePicker {
         }
     }
 
-    /// Start with the folder tree hidden (View > Folder tree, Ctrl+T).
-    #[must_use]
-    pub(crate) fn without_tree(mut self) -> Self {
-        if self.picker.tree_enabled() {
-            let _ = self.picker.on_key(Key::ToggleTree);
-        }
-        self
-    }
-
     /// What an [`Outcome::Picked`] from this picker should be run as.
     #[must_use]
     pub(crate) fn purpose(&self) -> PathPurpose {
@@ -107,12 +97,23 @@ impl FilePicker {
 
     /// Feed a key. The click targets of the last render are dropped: the key
     /// may have opened a prompt or changed the listing, and a click landing
-    /// before the next redraw must not hit what used to be drawn there. Any
-    /// key closes an open menu; Esc does only that.
+    /// before the next redraw must not hit what used to be drawn there. An
+    /// open menu takes the key first (`OpenMenu::on_key`).
     pub(crate) fn feed_key(&mut self, key: Key) -> Outcome {
         self.hits.clear();
-        if self.menu.take().is_some() && key == Key::Cancel {
-            return Outcome::None;
+        if let Some(mut open) = self.menu.take() {
+            match open.on_key(key) {
+                menu::KeyAction::Stay => {
+                    self.menu = Some(open);
+                    return Outcome::None;
+                }
+                menu::KeyAction::Close => return Outcome::None,
+                menu::KeyAction::Run(key) => {
+                    self.picker.set_focus(Focus::Browse);
+                    return self.picker.on_key(key);
+                }
+                menu::KeyAction::Shortcut => {}
+            }
         }
         self.picker.on_key(key)
     }
@@ -185,7 +186,14 @@ impl FilePicker {
         // Text is clipped by the canvas, not by each band, so keep it all
         // inside the panel at small window sizes.
         let prev_clip = c.push_clip(lay.panel);
-        let menus = chrome::title(c, lay.title, &v, self.menu, theme, hits);
+        let menus = chrome::title(
+            c,
+            lay.title,
+            &v,
+            self.menu.as_ref().map(|o| o.menu),
+            theme,
+            hits,
+        );
         chrome::nav(c, lay.nav, &v, theme, hits);
         if let Some(r) = lay.places {
             panes::places(c, r, &v.places, v.focus == Focus::Places, theme, hits);
@@ -201,12 +209,10 @@ impl FilePicker {
         chrome::hint(c, lay.hint, &v, theme);
         if let Some(p) = &v.prompt {
             hits.clear();
-            let top = lay.nav.bottom();
-            let body = Rect::new(lay.nav.x, top, lay.nav.w, lay.panel.bottom() - top);
-            chrome::prompt(c, body, &v, p, theme, hits);
-        } else if let Some((m, r)) = menus.into_iter().find(|(m, _)| self.menu == Some(*m)) {
+            chrome::prompt(c, &lay, &v, p, theme, hits);
+        } else if let Some(open) = &mut self.menu {
             hits.retain(|(_, h)| matches!(h, Hit::Menu(_)));
-            menu::popup(c, lay.panel, r, m, (&v, tree_on), theme, hits);
+            menu::popup(c, lay.panel, &menus, open, (&v, tree_on), theme, hits);
             hits.push((Rect::new(0, 0, window_w, window_h), Hit::CloseMenu));
         }
         c.set_clip(prev_clip);
@@ -231,11 +237,11 @@ impl FilePicker {
             return Outcome::None;
         };
         self.hits.clear();
-        let menu = self.menu.take();
+        let menu = self.menu.take().map(|o| o.menu);
         self.popup_clicked = menu.is_some() || matches!(hit, Hit::Menu(_) | Hit::Prompt(_));
         let p = &mut self.picker;
         match hit {
-            Hit::Menu(m) => self.menu = (menu != Some(m)).then_some(m),
+            Hit::Menu(m) => self.menu = (menu != Some(m)).then(|| OpenMenu::new(m)),
             Hit::CloseMenu => {}
             Hit::Tool(key) => {
                 p.set_focus(Focus::Browse);

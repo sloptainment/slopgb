@@ -132,9 +132,10 @@ impl App {
         };
         let picker = slopfp::Picker::new(mode, start_dir, crate::file_picker::filters(purpose))
             .with_title(title)
+            .with_tree(false)
             .with_recent(recent_dirs(&self.recent))
             .with_bookmarks(self.bookmarks.clone());
-        self.file_picker = Some(FilePicker::new(purpose, picker).without_tree());
+        self.file_picker = Some(FilePicker::new(purpose, picker));
         // Reset the double-click timer: a stale click from a previous picker
         // session (same screen spot, still inside the double-click window)
         // must never combine with the first click of this new session.

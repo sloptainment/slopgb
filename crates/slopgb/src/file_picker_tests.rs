@@ -653,8 +653,10 @@ fn the_menus_hold_every_operation_and_toggle() {
     let dir = std::env::temp_dir().join(format!("slopgb-fp-menus-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.gb"), b"x").unwrap();
-    let picker = Picker::new(Mode::Open, &dir, &["gb"]).with_trash(no_trash);
-    let mut fp = FilePicker::new(PathPurpose::LoadRom, picker).without_tree();
+    let picker = Picker::new(Mode::Open, &dir, &["gb"])
+        .with_trash(no_trash)
+        .with_tree(false);
+    let mut fp = FilePicker::new(PathPurpose::LoadRom, picker);
     assert!(!fp.picker.tree_enabled());
     assert_eq!(fp.feed_key(Key::Copy), Outcome::None);
     for (menu, keys) in [
@@ -752,4 +754,88 @@ fn hints_follow_the_focus_and_an_open_prompt() {
     );
     let lay = layout(W, H, true, true);
     assert!(lay.footer.bottom() <= lay.hint.y && lay.hint.bottom() <= lay.panel.bottom());
+}
+
+#[test]
+fn an_open_menu_keeps_navigation_keys_from_the_listing() {
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb"), file("b.gb")]);
+    open_menu(&mut fp, Menu::File);
+    for key in [Key::Enter, Key::Char('b'), Key::PageDown, Key::Backspace] {
+        assert_eq!(fp.feed_key(key), Outcome::None, "{key:?}");
+        assert!(fp.menu.is_some(), "{key:?} left the menu open");
+    }
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert_eq!(fp.picker.view(5).highlight, Some(0), "selection unmoved");
+
+    // Down, Enter runs the first entry, not the listing's file.
+    assert_eq!(fp.feed_key(Key::Down), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Enter), Outcome::None);
+    assert!(fp.picker.prompt_open(), "New folder");
+    assert_eq!(fp.menu, None);
+}
+
+#[test]
+fn menu_arrows_wrap_skip_disabled_entries_and_switch_menus() {
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb")]);
+    open_menu(&mut fp, Menu::File);
+    // Up wraps to the last entry, Up again skips the disabled Paste.
+    assert_eq!(fp.feed_key(Key::Up), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Up), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Enter), Outcome::None);
+    assert!(fp.picker.view(5).can_paste, "Copy ran");
+
+    open_menu(&mut fp, Menu::File);
+    assert_eq!(fp.feed_key(Key::Right), Outcome::None);
+    assert_eq!(fp.menu.as_ref().map(|o| o.menu), Some(Menu::View));
+    // A shortcut still works, and closes the menu.
+    let tree = fp.picker.tree_enabled();
+    assert_eq!(fp.feed_key(Key::ToggleTree), Outcome::None);
+    assert_eq!(fp.menu, None);
+    assert_ne!(fp.picker.tree_enabled(), tree);
+}
+
+#[test]
+fn prompt_buttons_stay_in_the_panel_at_every_window_size() {
+    for scale in 1..=6 {
+        let (w, h) = (160 * scale, 144 * scale);
+        let panel = layout(w, h, false, false).panel;
+        let (_dir, mut fp) = picker_trashing_with(no_trash);
+        for key in [Key::Delete, Key::Enter] {
+            assert_eq!(fp.feed_key(key), Outcome::None);
+            render(&mut fp, w, h, &Theme::LIGHT);
+            rect_of(&fp, &Hit::Prompt(Key::Cancel));
+            for (r, hit) in &fp.hits {
+                assert!(
+                    r.x >= panel.x
+                        && r.y >= panel.y
+                        && r.right() <= panel.right()
+                        && r.bottom() <= panel.bottom(),
+                    "{hit:?} {r:?} at {w}x{h}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_filter_never_cuts_the_status() {
+    use super::chrome::footer_split;
+    for right in 100..500 {
+        for text_w in (0..400).step_by(7) {
+            let (side, room) = footer_split(18, right, text_w, 147);
+            assert!(!side || room >= text_w, "{right} {text_w}");
+        }
+    }
+    assert_eq!(footer_split(18, 300, 70, 0), (false, 282));
+}
+
+#[test]
+fn every_listing_hint_fits_a_full_size_panel() {
+    use super::chrome::hints;
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb")]);
+    let all = hints(&fp.picker.view(5));
+    let chars: usize = all.iter().map(|(k, l)| k.len() + l.len() + 3).sum();
+    let used = (chars as i32 - 2) * 7 + 2;
+    let band = layout(2000, 2000, false, false).hint;
+    assert!(used <= band.w, "{used} > {}", band.w);
 }

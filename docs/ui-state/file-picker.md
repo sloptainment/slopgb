@@ -37,26 +37,29 @@ a square marks a toggle that is on.
 | File | New folder, Rename, Delete; Cut, Copy, Paste; Bookmark this folder (marked = bookmarked) |
 | View | Folder tree, Hidden files, All file types (only when the purpose has a filter); Edit path, Reload |
 
-An open menu takes every click: one outside its entries only closes it. Any
-key closes it too; Esc does nothing else.
+An open menu takes every click: one outside its entries only closes it. Up /
+Down pick an entry and Enter runs it, Left / Right switch menus, Esc closes,
+and an entry's shortcut works as usual. Other keys do nothing, so none
+reaches the listing underneath.
 
 **Prompts** draw as a card over the body: the question, wrapped (red when
 irreversible; a refused answer, such as an empty or invalid name or a missing
 `delete`, shows instead in red until the next key), the answer box, then OK /
-Cancel, Yes / No, or `Delete permanently` and Cancel.
+Cancel, Yes / No, or `Delete permanently` and Cancel. In a tiny window the
+question is cut to fewer lines so the buttons stay in the panel.
 
 Menus and cards cover the listing, so the second half of a double-click that
 began on one is ignored: it can't open the row underneath.
 
-The app opens the picker with the tree hidden (`FilePicker::without_tree`).
+The app opens the picker with the tree hidden (`Picker::with_tree`).
 
 Narrow windows: the listing keeps at least 36 columns; the tree drops out
 first (below ~595 px of panel width), then places (below ~410 px). The
 listing drops its Modified column, then Size, before its name column gets
 narrower than 16 characters. The focused pane paints its highlight in
 `selection_bg/fg` (a side pane also gets an accent frame); unfocused panes
-show a `border`-coloured bar. All colours come from `Theme` (Light / Dark / Classic, and custom); a
-theme swap only recolours (pinned by
+show a `border`-coloured bar. All colours come from `Theme` (Light / Dark /
+Classic, and custom); a theme swap only recolours (pinned by
 `every_theme_and_size_renders_and_only_recolours`).
 
 ## Panes

@@ -3,13 +3,13 @@
 
 //! The picker's bands around the panes: title with the menu buttons,
 //! navigation (buttons plus the breadcrumbs or the editable path), the save
-//! name, the footer (status, filter, accept + cancel), the key hints, and the card an open
-//! prompt shows over the panes. Each draws its band and registers its click
-//! targets.
+//! name, the footer (status, filter, accept + cancel), the key hints, and the
+//! card an open prompt shows over the panes. Each draws its band and
+//! registers its click targets.
 
 use slopfp::{Crumb, Focus, Key, Mode, PromptView, View};
 
-use super::layout::{BAR_H, fit, fit_tail, wrap};
+use super::layout::{BAR_H, Layout, fit, fit_tail, wrap};
 use super::menu::Menu;
 use super::{Hit, Hits};
 use crate::ui::Theme;
@@ -25,7 +25,7 @@ const ICON_W: i32 = 23;
 /// The prompt card's widest size, padding, and most question lines.
 const CARD_W: i32 = 460;
 const CARD_PAD: i32 = 12;
-const CARD_LINES: usize = 5;
+const CARD_LINES: i32 = 5;
 
 /// Which way a small arrow points.
 #[derive(Clone, Copy)]
@@ -247,7 +247,7 @@ fn crumbs(c: &mut Canvas, r: Rect, crumbs: &[Crumb], theme: &Theme, hits: &mut H
             x,
             y,
             &label,
-            if current { theme.text } else { theme.hilight },
+            if current { theme.text } else { theme.accent },
         );
         if !current {
             hits.push((
@@ -279,7 +279,10 @@ pub(super) fn save_name(c: &mut Canvas, band: Rect, v: &View, theme: &Theme, hit
 pub(super) fn hints(v: &View) -> &'static [(&'static str, &'static str)] {
     if let Some(p) = &v.prompt {
         return match (p.danger, p.input.is_some()) {
-            (true, _) => &[("Enter", "delete"), ("Esc", "cancel")],
+            (true, _) => &[
+                ("type delete, Enter", "delete permanently"),
+                ("Esc", "cancel"),
+            ],
             (false, true) => &[("Enter", "ok"), ("Esc", "cancel")],
             (false, false) => &[("Enter", "yes"), ("Esc", "no")],
         };
@@ -288,10 +291,10 @@ pub(super) fn hints(v: &View) -> &'static [(&'static str, &'static str)] {
         Focus::Browse => &[
             ("Tab", "pane"),
             ("Bksp", "up"),
-            ("Alt+</>", "history"),
+            ("Alt+Left/Right", "history"),
             ("F2", "rename"),
             ("Del", "delete"),
-            ("^C/^X/^V", "copy/cut/paste"),
+            ("^C/^X/^V", "clipboard"),
             ("^Shift+N", "folder"),
             ("^D", "bookmark"),
             ("^L", "path"),
@@ -328,9 +331,20 @@ pub(super) fn hint(c: &mut Canvas, band: Rect, v: &View, theme: &Theme) {
     }
 }
 
-/// The status, then the file filter (click it to switch
-/// to all files and back), then the accept button and Cancel. The filter
-/// gives way to the status when both don't fit.
+/// Whether the filter (`side_w` wide, ending at `right`) fits beside a status
+/// `text_w` wide starting at `x`, and the width the status may take.
+pub(super) fn footer_split(x: i32, right: i32, text_w: i32, side_w: i32) -> (bool, i32) {
+    let beside = right - side_w - 16 - x;
+    if side_w > 0 && beside >= text_w {
+        (true, beside)
+    } else {
+        (false, (right - x).max(0))
+    }
+}
+
+/// The status, then the file filter (click it to switch to all files and
+/// back), then the accept button and Cancel. The filter gives way to the
+/// status when both don't fit.
 pub(super) fn footer(
     c: &mut Canvas,
     band: Rect,
@@ -348,9 +362,9 @@ pub(super) fn footer(
         Button::primary(accept, Hit::Accept),
         Button::new("Cancel", Hit::Close),
     ];
-    let mut right = band.right() - button_w(accept) - button_w("Cancel") - 3;
-    button_row(c, band, right, band.right() + 1, &buttons, theme, hits);
-    right -= 12;
+    let first = band.right() - button_w(accept) - button_w("Cancel") - 3;
+    button_row(c, band, first, band.right() + 1, &buttons, theme, hits);
+    let right = first - 12;
     let (text, alarm) = if v.prompt.is_some() {
         ("", false)
     } else {
@@ -365,43 +379,44 @@ pub(super) fn footer(
         let exts: Vec<String> = v.filters.iter().map(|e| format!("*.{e}")).collect();
         exts.join(" ")
     };
+    let x = band.x + 2;
     let side_x = right - measure(&side);
-    if !side.is_empty() && side_x - 16 >= band.x + measure(text) {
+    let (show_side, room) = footer_split(x, right, measure(text), measure(&side));
+    if show_side {
         draw_text(c, side_x, y, &side, theme.hilight);
         let r = Rect::new(side_x - 4, band.y, right - side_x + 8, band.h);
         hits.push((r, Hit::Tool(Key::ToggleAllFiles)));
-        right = side_x - 16;
     }
     let color = if alarm { theme.breakpoint } else { theme.text };
-    draw_text(
-        c,
-        band.x + 2,
-        y,
-        &fit(text, (right - band.x - 2).max(0)),
-        color,
-    );
+    draw_text(c, x, y, &fit(text, room), color);
 }
 
-/// An open prompt as a card over `body`: its question, the answer box (name
-/// prompts and the permanent delete), and its buttons.
+/// An open prompt as a card over the panes: its question, the answer box
+/// (name prompts and the permanent delete), and its buttons. In a tiny window
+/// the question loses lines and the card moves up, so the buttons stay in
+/// the panel.
 pub(super) fn prompt(
     c: &mut Canvas,
-    body: Rect,
+    lay: &Layout,
     v: &View,
     p: &PromptView,
     theme: &Theme,
     hits: &mut Hits,
 ) {
     let (text, alarm) = status_line(v);
-    let w = CARD_W.min(body.w);
+    let (panel, top) = (lay.panel, lay.nav.bottom());
+    let w = CARD_W.min(lay.nav.w);
     let inner_w = (w - 2 * CARD_PAD).max(0);
-    let lines = wrap(text, inner_w, CARD_LINES);
-    let text_h = lines.len() as i32 * (line_height() + 2);
     let input_h = if p.input.is_some() { BAR_H + 8 } else { 0 };
-    let h = 2 * CARD_PAD + text_h + 8 + input_h + BAR_H;
+    let line_h = line_height() + 2;
+    let fixed = 2 * CARD_PAD + 8 + input_h + BAR_H;
+    let max_lines = ((panel.h - fixed) / line_h).clamp(1, CARD_LINES);
+    let lines = wrap(text, inner_w, max_lines as usize);
+    let h = fixed + lines.len() as i32 * line_h;
+    let y = top + ((panel.bottom() - top - h) / 3).max(0);
     let card = Rect::new(
-        body.x + (body.w - w) / 2,
-        body.y + ((body.h - h) / 3).max(0),
+        lay.nav.x + (lay.nav.w - w) / 2,
+        y.min(panel.bottom() - h),
         w,
         h,
     );
@@ -420,7 +435,7 @@ pub(super) fn prompt(
     let color = if alarm { theme.breakpoint } else { theme.text };
     for line in &lines {
         draw_text(c, x, y, line, color);
-        y += line_height() + 2;
+        y += line_h;
     }
     y += 8;
     if let Some(input) = &p.input {

@@ -27,6 +27,95 @@ pub(super) enum Menu {
     View,
 }
 
+/// The open menu and where the keyboard is in it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct OpenMenu {
+    pub(super) menu: Menu,
+    /// The entry Enter runs; none until an arrow key picks one.
+    selected: Option<Key>,
+    /// The enabled entries the last render drew, top to bottom.
+    entries: Vec<Key>,
+}
+
+/// What a key does while a menu is open.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum KeyAction {
+    /// The menu took it and stays open.
+    Stay,
+    Close,
+    /// Close, then run this entry.
+    Run(Key),
+    /// Close, then handle the key as usual: it is a menu entry's shortcut.
+    Shortcut,
+}
+
+impl OpenMenu {
+    pub(super) fn new(menu: Menu) -> Self {
+        Self {
+            menu,
+            selected: None,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Up / Down move through the entries, Left / Right switch menus, Enter
+    /// runs the selected entry, Esc closes, an entry's shortcut works as
+    /// usual. Every other key is swallowed, so nothing reaches the listing
+    /// the menu covers.
+    pub(super) fn on_key(&mut self, key: Key) -> KeyAction {
+        match key {
+            Key::Up | Key::Down => self.step(key == Key::Down),
+            Key::Left | Key::Right => {
+                *self = Self::new(match self.menu {
+                    Menu::File => Menu::View,
+                    Menu::View => Menu::File,
+                });
+            }
+            Key::Enter => return self.selected.map_or(KeyAction::Stay, KeyAction::Run),
+            Key::Cancel => return KeyAction::Close,
+            _ if is_shortcut(key) => return KeyAction::Shortcut,
+            _ => {}
+        }
+        KeyAction::Stay
+    }
+
+    fn step(&mut self, down: bool) {
+        let n = self.entries.len();
+        if n == 0 {
+            return;
+        }
+        let at = self
+            .selected
+            .and_then(|k| self.entries.iter().position(|e| *e == k));
+        let next = match (at, down) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        self.selected = Some(self.entries[next]);
+    }
+}
+
+/// Whether `key` is some menu entry's shortcut.
+fn is_shortcut(key: Key) -> bool {
+    matches!(
+        key,
+        Key::NewFolder
+            | Key::Rename
+            | Key::Delete
+            | Key::Cut
+            | Key::Copy
+            | Key::Paste
+            | Key::Bookmark
+            | Key::ToggleTree
+            | Key::ToggleHidden
+            | Key::ToggleAllFiles
+            | Key::FocusPath
+            | Key::Refresh
+    )
+}
+
 /// One menu row; `None` in a list of these is a separator.
 struct Item {
     label: &'static str,
@@ -98,19 +187,23 @@ impl Menu {
     }
 }
 
-/// Draw `menu` under its `button`, right-aligned to it and kept inside
+/// Draw the `open` menu under its one of `buttons`, right-aligned to it and kept inside
 /// `panel`, and register its entries. Entries past the panel's bottom (a
 /// tiny window) are left out.
 pub(super) fn popup(
     c: &mut Canvas,
     panel: Rect,
-    button: Rect,
-    menu: Menu,
+    buttons: &[(Menu, Rect)],
+    open: &mut OpenMenu,
     (v, tree_on): (&View, bool),
     theme: &Theme,
     hits: &mut Hits,
 ) {
-    let items = menu.items(v, tree_on);
+    open.entries.clear();
+    let Some((_, button)) = buttons.iter().find(|(m, _)| *m == open.menu) else {
+        return;
+    };
+    let items = open.menu.items(v, tree_on);
     let text_w = items
         .iter()
         .flatten()
@@ -135,18 +228,26 @@ pub(super) fn popup(
             c.hline(rr.x + 8, rr.y + SEP_H / 2, rr.w - 16, theme.border);
             continue;
         };
-        let (fg, dim) = if i.enabled {
+        let selected = i.enabled && open.selected == Some(i.key);
+        let (fg, dim) = if selected {
+            c.fill_rect(rr, theme.selection_bg);
+            (theme.selection_fg, theme.selection_fg)
+        } else if i.enabled {
             (theme.text, theme.hilight)
         } else {
             (theme.disabled_text, theme.disabled_text)
         };
         if i.on {
-            c.fill_rect(Rect::new(rr.x + 7, rr.y + rr.h / 2 - 2, 5, 5), theme.accent);
+            c.fill_rect(
+                Rect::new(rr.x + 7, rr.y + rr.h / 2 - 2, 5, 5),
+                if selected { fg } else { theme.accent },
+            );
         }
         draw_text(c, rr.x + MARK_W, rr.y + 2, i.label, fg);
         let sx = rr.right() - PAD_R - measure(i.shortcut);
         draw_text(c, sx, rr.y + 2, i.shortcut, dim);
         if i.enabled {
+            open.entries.push(i.key);
             hits.push((rr, Hit::Tool(i.key)));
         }
     }
