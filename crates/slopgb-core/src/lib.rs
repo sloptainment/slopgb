@@ -461,7 +461,8 @@ impl GameBoy {
         self.bus.frame_count()
     }
 
-    /// Total elapsed T-cycles since power-on.
+    /// Total elapsed dots since power-on (4 per M-cycle, 2 in CGB double
+    /// speed); CPU clocks are [`Self::cpu_cycles`].
     pub fn cycles(&self) -> u64 {
         self.bus.cycles()
     }

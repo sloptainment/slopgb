@@ -88,6 +88,11 @@ pub struct Interconnect {
     /// deliberately NOT serialized, so save-states stay byte-identical and it
     /// simply restarts from 0 on load.
     halt_cycles: u64,
+    /// CPU clocks elapsed: 4 per machine M-cycle at either speed, where
+    /// `cycles` counts dots (2 per M-cycle in double speed). Read-only
+    /// diagnostic like `halt_cycles`: bumped in `tick_machine`, never read by
+    /// emulation, not serialized (restarts from 0 on load).
+    cpu_cycles: u64,
 
     /// CGB hardware running a CGB-flagged cart. CGB hardware with a DMG
     /// cart runs in DMG compatibility mode: KEY1/SVBK/HDMA/RP/FF74 and the
@@ -217,6 +222,7 @@ impl Interconnect {
             joypad: Joypad::new(sgb_joypad),
             cycles: 0,
             halt_cycles: 0,
+            cpu_cycles: 0,
             cgb_mode,
             double_speed: false,
             key1_armed: false,

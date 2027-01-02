@@ -111,8 +111,8 @@ introduces.
 containment, decided at parse time — an unbounded loop is a parse error, not a
 CI hang. A loop inside a procedure carries its own `within`.
 
-`within N` is in **frames**, tracked internally in cycles so `wait_cycles` also
-consumes the budget. Nested bounds **clamp**: an inner `within` can only tighten,
+`within N` is in **frames**, tracked internally in PPU dots so `wait_ppu_dots`
+and `wait_cpu_cycles` also consume the budget. Nested bounds **clamp**: an inner `within` can only tighten,
 never extend, so a procedure's own bound cannot defeat its caller's.
 
 On expiry the block **breaks out and continues**; the optional `else` branch runs
@@ -140,7 +140,8 @@ better replaced by refusing to parse the program that forgot.
 | `gb:load_symbols(p)` | bgb/rgbds `.sym` |
 | `gb:read(…)` | overloaded, see below |
 | `gb:press(b)` `gb:release(b)` `gb:tap(b, n)` | `b` is a constant: `BTN_A BTN_B BTN_START BTN_SELECT BTN_UP BTN_DOWN BTN_LEFT BTN_RIGHT` |
-| `gb:wait_frames(n)` `gb:wait_cycles(n)` | |
+| `gb:wait_frames(n)` `gb:wait_ppu_dots(n)` `gb:wait_cpu_cycles(n)` | `wait_cycles` was split into these two (2027-01-02): they differ 2:1 in CGB double speed |
+| `gb:ppu_dots()` `gb:cpu_cycles()` `gb:ly()` `gb:ppu_dot_offset()` `gb:mode_left()` | clock and PPU-position reads; `mode_left` runs a clone ahead under the FF41 M-cycle trace |
 | `gb:reg(r)` | read one register: `A F B C D E H L AF BC DE HL SP PC` |
 | `gb:poke(…)` `gb:set_reg(r, v)` | mutating; `poke` takes all four `gb:read` shapes |
 | `argv` `print` `hex` `assert` `check` | runner-side |
@@ -187,8 +188,8 @@ With the LCD off `frame_count` never advances and the cycle deadline ends the
 slice, so a frame is well-defined in every case.
 
 Consequence worth knowing: `run_frame` stops at the *next* vblank, so a
-`wait_frames` following a `wait_cycles` starts mid-frame and is shorter than
-70224 cycles. Fully deterministic, but frame boundaries are no longer at
+`wait_frames` following a `wait_ppu_dots` starts mid-frame and is shorter than
+70224 dots. Fully deterministic, but frame boundaries are no longer at
 multiples of 70224 once the two are mixed.
 
 ## Worked example

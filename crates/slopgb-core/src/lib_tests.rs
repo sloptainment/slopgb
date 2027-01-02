@@ -130,6 +130,28 @@ fn halt_cycles_counts_only_time_spent_halted() {
     assert_eq!(nop.halt_cycles(), 0, "no halt cycles without a HALT");
 }
 
+#[test]
+fn cpu_cycles_count_four_per_m_cycle_at_either_speed() {
+    // A CPU M-cycle is 4 CPU clocks at either speed; double speed halves its
+    // length in dots (Pan Docs "CGB Registers", "FF4D — SPD": the CPU runs twice as fast, the LCD
+    // controller as usual). So CPU clocks match
+    // `cycles()` (dots) in single speed and run at twice its rate in double.
+    // `ld a,1 ; ldh (KEY1),a ; stop ; jr -2` in a CGB-flagged ROM.
+    let mut rom = exc_rom(&[0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x18, 0xFE]);
+    rom[0x143] = 0x80;
+    let mut single = GameBoy::new(Model::Dmg, exc_rom(&[0x18, 0xFE])).unwrap();
+    let (dots, clocks) = (single.cycles(), single.cpu_cycles());
+    single.run_frame();
+    assert_eq!(single.cpu_cycles() - clocks, single.cycles() - dots);
+
+    let mut gb = GameBoy::new(Model::Cgb, rom).unwrap();
+    gb.run_frame();
+    assert!(gb.double_speed(), "STOP switched to double speed");
+    let (dots, clocks) = (gb.cycles(), gb.cpu_cycles());
+    gb.run_frame();
+    assert_eq!(gb.cpu_cycles() - clocks, 2 * (gb.cycles() - dots));
+}
+
 /// A ROM that turns the LCD fully on (BG+window+sprites), enables the
 /// timer at its fastest rate, and triggers APU channel 1, then spins — so
 /// running frames exercises the PPU sub-dot pipeline, the timer, OAM, and

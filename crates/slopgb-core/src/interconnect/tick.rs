@@ -14,6 +14,7 @@ impl Interconnect {
     pub(super) fn tick_machine(&mut self) {
         let dots: u64 = if self.double_speed { 2 } else { 4 };
         self.cycles += dots;
+        self.cpu_cycles += 4;
         // Read-only diagnostic (GB-CPU-usage meter): the fraction of elapsed
         // cycles spent HALT-gated. Bumped in lockstep with `cycles`; never read
         // by emulation, so it can't perturb the golden output.

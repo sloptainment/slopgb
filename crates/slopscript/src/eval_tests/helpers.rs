@@ -21,7 +21,7 @@ pub(super) fn fake_clock() -> (Interp<'static>, Rc<Cell<u64>>) {
 }
 
 /// `fake_clock` plus a registered `tick(n)` builtin that advances the same
-/// counter, so a script can consume its own budget (the `wait_cycles`
+/// counter, so a script can consume its own budget (the `wait_ppu_dots`
 /// idiom `docs/headless-plan.md` describes).
 pub(super) fn clock_with_tick_builtin() -> (Interp<'static>, Rc<Cell<u64>>) {
     let (mut interp, clock) = fake_clock();

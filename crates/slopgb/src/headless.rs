@@ -100,8 +100,8 @@ fn run_outcome(
 
 /// Register every constant and `gb:` builtin (see the module doc) plus the
 /// `within` frame-budget clock (`docs/headless-plan.md`, "Bounds": `within
-/// N` is in frames, tracked in cycles so `gb:wait_cycles` also consumes the
-/// budget). Shared by [`run_outcome`] and the parse-only test in
+/// N` is in frames, tracked in PPU dots so `gb:wait_ppu_dots` and
+/// `gb:wait_cpu_cycles` also consume the budget). Shared by [`run_outcome`] and the parse-only test in
 /// `headless_tests.rs`, which needs the exact table the real runner uses.
 fn build_interp<'a>(mc: &Rc<RefCell<Machine>>, registry: &'a PluginRegistry) -> Interp<'a> {
     let mut interp = Interp::new();

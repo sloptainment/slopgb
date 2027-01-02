@@ -16,6 +16,15 @@
 use super::*;
 
 impl GameBoy {
+    /// CPU clocks elapsed since power-on: 4 per M-cycle in either speed, so
+    /// twice [`Self::cycles`]' rate in CGB double speed. Read-only diagnostic
+    /// (never read by emulation, not in the save-state: restarts from 0 on
+    /// load).
+    #[must_use]
+    pub fn cpu_cycles(&self) -> u64 {
+        self.bus.cpu_cycles()
+    }
+
     /// Set (replacing any previous) the debugger memory watchpoints the free run
     /// halts on (bgb's "Set watchpoint"). A live-debugger-only control — the list
     /// defaults empty and is never set on a golden/test path, so it is

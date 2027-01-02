@@ -29,6 +29,12 @@ impl Interconnect {
         self.halt_cycles
     }
 
+    /// CPU clocks elapsed (4 per M-cycle at either speed); resets to 0 on
+    /// state load.
+    pub fn cpu_cycles(&self) -> u64 {
+        self.cpu_cycles
+    }
+
     pub fn frame_count(&self) -> u64 {
         self.ppu.frame_count()
     }

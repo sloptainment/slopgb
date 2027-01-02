@@ -381,3 +381,122 @@ check(gb:reg(PC) >= 0, "pc reads back")
     assert_eq!(outcome, Outcome::Ok { checks: 1 });
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A CGB-flagged ROM-only cart that switches to double speed, then spins:
+/// `ld a,1 ; ldh (KEY1),a ; stop ; jr -2`.
+fn double_speed_rom() -> Vec<u8> {
+    let mut rom = rom_only();
+    rom[0x143] = 0x80;
+    rom[0x100..0x108].copy_from_slice(&[0x3E, 0x01, 0xE0, 0x4D, 0x10, 0x00, 0x18, 0xFE]);
+    rom
+}
+
+/// Run `src` against a cart holding `rom`, passed as `argv[1]`.
+fn run_on_rom(tag: &str, rom: &[u8], src: &str) -> Outcome {
+    let dir = scratch(tag);
+    let rom_path = dir.join("game.gb");
+    fs::write(&rom_path, rom).unwrap();
+    let registry = PluginRegistry::new();
+    let outcome = run_outcome(
+        blank_machine(),
+        src,
+        vec![rom_path.to_string_lossy().into_owned()],
+        &registry,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    outcome
+}
+
+/// CPU cycles and PPU dots split 2:1 in CGB double speed (Pan Docs "CGB
+/// Registers", "FF4D — SPD": the CPU runs twice as fast, the LCD controller
+/// as usual). Each wait overshoots by less than the spin's `jr` (12 CPU
+/// cycles, 6 dots).
+#[test]
+fn cpu_cycles_and_ppu_dots_split_2_to_1_in_double_speed() {
+    let src = r#"
+gb:load_rom(argv[1], CGB)
+gb:wait_frames(1)
+let cpu = gb:cpu_cycles()
+let dots = gb:ppu_dots()
+gb:wait_cpu_cycles(400)
+let spent = gb:cpu_cycles() - cpu
+check(spent >= 400, "waited at least 400 CPU cycles")
+check(spent < 412, "CPU wait overshoots by less than one jr")
+check(spent == 2 * (gb:ppu_dots() - dots), "2 CPU cycles per dot")
+dots = gb:ppu_dots()
+gb:wait_ppu_dots(400)
+check(gb:ppu_dots() - dots >= 400, "waited at least 400 dots")
+check(gb:ppu_dots() - dots < 406, "dot wait overshoots by less than one jr")
+"#;
+    let outcome = run_on_rom("speeds", &double_speed_rom(), src);
+    assert_eq!(outcome, Outcome::Ok { checks: 5 });
+}
+
+/// `gb:ly()` / `gb:ppu_dot_offset()` read the PPU's own line and dot
+/// (`GameBoy::ppu_scan_pos`): on a NOP cart (4 dots per NOP) a 456-dot wait
+/// lands on the same dot of the next line.
+#[test]
+fn ly_and_ppu_dot_offset_read_the_ppu_position() {
+    let src = r#"
+gb:load_rom(argv[1])
+let line = gb:ly()
+let offset = gb:ppu_dot_offset()
+gb:wait_ppu_dots(456)
+check(gb:ly() == (line + 1) % 154, "one line later")
+check(gb:ppu_dot_offset() == offset, "same dot of the line")
+"#;
+    let outcome = run_on_rom("scanpos", &rom_only(), src);
+    assert_eq!(outcome, Outcome::Ok { checks: 2 });
+}
+
+#[test]
+fn the_old_cycle_builtins_are_gone() {
+    for old in ["gb:wait_cycles", "gb:cycles"] {
+        let src = format!("gb:load_rom(argv[1])\nprint({old}(4))\n");
+        let outcome = run_on_rom("oldnames", &rom_only(), &src);
+        let unknown = format!("call to unknown '{old}'");
+        assert!(
+            matches!(&outcome, Outcome::Error(message) if message.contains(&unknown)),
+            "{old}: {outcome:?}"
+        );
+    }
+}
+
+/// `gb:mode_left()` counts CPU cycles to the first M-cycle whose FF41 read
+/// sees a new mode: on a NOP cart (one M-cycle per NOP), waiting 4 fewer
+/// keeps the mode and 4 more changes it. Covers modes 2, 3 and 0, then the
+/// VBlank edges from line 142.
+#[test]
+fn mode_left_counts_to_the_m_cycle_ff41_changes_mode() {
+    let src = r#"
+proc step_through_modes(count) {
+  for i = 1, count {
+    let before = gb:read(0, 0xFF41) % 4
+    let left = gb:mode_left()
+    gb:wait_cpu_cycles(left - 4)
+    check(gb:read(0, 0xFF41) % 4 == before, "mode holds to the last M-cycle")
+    gb:wait_cpu_cycles(4)
+    check(gb:read(0, 0xFF41) % 4 != before, "mode changes on the counted one")
+  }
+}
+gb:load_rom(argv[1])
+step_through_modes(12)
+gb:wait_ppu_dots(456 * (142 - gb:ly()))
+step_through_modes(8)
+"#;
+    let outcome = run_on_rom("modeleft", &rom_only(), src);
+    assert_eq!(outcome, Outcome::Ok { checks: 40 });
+}
+
+#[test]
+fn mode_left_is_an_error_with_the_lcd_off() {
+    // `xor a ; ldh (LCDC), a ; jr -2`: FF41 then reads mode 0 for good.
+    let mut rom = rom_only();
+    rom[0x100..0x105].copy_from_slice(&[0xAF, 0xE0, 0x40, 0x18, 0xFE]);
+    let src = "gb:load_rom(argv[1])\ngb:wait_frames(1)\nprint(gb:mode_left())\n";
+    let outcome = run_on_rom("modeleft_off", &rom, src);
+    assert!(
+        matches!(&outcome, Outcome::Error(message) if message.contains("did not change")),
+        "{outcome:?}"
+    );
+}

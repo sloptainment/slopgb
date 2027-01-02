@@ -135,7 +135,7 @@ Registered by `crates/slopgb/src/headless.rs::build_interp`, one module each:
 | `consts.rs` | registers `BTN_A BTN_B BTN_START BTN_SELECT BTN_UP BTN_DOWN BTN_LEFT BTN_RIGHT` (tagged `0x100+n`), `A F B C D E H L AF BC DE HL SP PC` (tagged `0x200+n`), `AUTO DMG CGB SGB SGB2` (tagged `0x300+n`) | every constant is a tagged `Value::Int`, so a bare number can never be mistaken for one; a decode function names the expected set on a tag mismatch |
 | `io.rs` | `gb:load_rom(path [, MODEL])`, `gb:load_battery(path)`, `gb:save_battery(path)`, `gb:save_state(path)`, `gb:load_state(path)`, `gb:load_symbols(path)`, `gb:screenshot(path)` | see below |
 | `mem.rs` | `gb:read(...)`, `gb:poke(...)` | four overloaded shapes each, see below |
-| `input.rs` | `gb:press(BTN)`, `gb:release(BTN)`, `gb:tap(BTN, n)`, `gb:wait_frames(n)`, `gb:wait_cycles(n)` | `tap` presses, runs `n` frames, releases; the script supplies its own release gap after |
+| `input.rs` | `gb:press(BTN)`, `gb:release(BTN)`, `gb:tap(BTN, n)`, `gb:wait_frames(n)`, `gb:wait_ppu_dots(n)`, `gb:wait_cpu_cycles(n)`, `gb:ppu_dots()`, `gb:cpu_cycles()`, `gb:ly()`, `gb:ppu_dot_offset()`, `gb:mode_left()` | `tap` presses, runs `n` frames, releases; the script supplies its own release gap after. PPU dots are `GameBoy::cycles` (4 per M-cycle, 2 in double speed); CPU cycles are `GameBoy::cpu_cycles` (4 per M-cycle at either speed, restarts from 0 on `gb:load_state`), so the two differ 2:1 in CGB double speed. Each wait overshoots by less than one instruction. `gb:ly()` / `gb:ppu_dot_offset()` are the PPU's own line and dot (`GameBoy::ppu_scan_pos`), not FF44: LY changes two dots before dot 0, reads 0 from line 153's dot 4 and with the LCD off. `gb:mode_left()` is the CPU cycles to the first M-cycle whose FF41 read sees a new mode (a read `n` M-cycles on sees it once `4n >= mode_left`): it runs a clone ahead under the per-M-cycle trace (`GameBoy::set_mcycle_trace` on FF41), so objects, SCX and the game's own writes count and the real machine never moves; it errs if the mode holds a whole frame (LCD off). The old `gb:wait_cycles` / `gb:cycles` are removed |
 | `regs.rs` | `gb:reg(R)`, `gb:set_reg(R, v)` | `R` an 8-bit half splices into its pair via `DebugReg::{Af,Bc,De,Hl}` (`DebugReg` only writes 16-bit pairs); `Sp`/`Pc` write directly |
 | `rtc.rs` | `gb:set_rtc(epoch)` | see below |
 
@@ -226,14 +226,14 @@ can physically represent. `gb:set_rtc` errs if the cartridge has no RTC
 ## `within` budget semantics
 
 `within N { body } [else { }]` is a frame budget, tracked internally in clock
-ticks (`Interp::set_clock(CYCLES_PER_FRAME, || gb.cycles())` —
-`headless::build_interp`), so `gb:wait_cycles` also consumes it, not only
-`gb:wait_frames`.
+ticks (`Interp::set_clock(CYCLES_PER_FRAME, || gb.cycles())`, PPU dots —
+`headless::build_interp`), so `gb:wait_ppu_dots` and `gb:wait_cpu_cycles` also
+consume it, not only `gb:wait_frames`.
 
 - Checked before every statement inside the body (`Ctx::exec_block`). Only a
   body cut short by that check has expired (`exec_within`): one that runs to
   its last statement did everything it asked, even if that statement (e.g. a
-  lone trailing `gb:wait_cycles`) spent the budget's last tick or ran past it,
+  lone trailing `gb:wait_ppu_dots`) spent the budget's last tick or ran past it,
   so `else` does not run.
 - **Nested bounds clamp**: pushing a `within` computes
   `min(own_deadline, enclosing_deadline)` (`within_stack`) — an inner `within`
@@ -308,7 +308,7 @@ clock frozen, resetting the instant the clock advances; tripping it is a
 `Signal::Runtime` → `Outcome::Error` (exit 2, a script error, not a `within`
 expiry), with the message `loop inside the 'within' on line N turned 1000000
 times without advancing the clock — it can never reach its bound`. A loop
-that waits on the machine (any `gb:wait_frames`/`gb:wait_cycles` or other
+that waits on the machine (any `gb:wait_frames`/`gb:wait_ppu_dots` or other
 clock-advancing call in its body) resets the counter every time the clock
 moves and is unaffected however long it runs — only a genuine spin is
 caught. `for` is exempt (it terminates by construction, per the parse-time
@@ -318,10 +318,10 @@ rule). This is a fixed cap, not configurable — see the `ponytail:` comment on
 **A `within` body that runs to its last statement is never reported as
 expired**, even when that statement itself spends the final cycle of the
 budget — only a body actually cut short (`Flow::WithinExpired`) counts.
-Landing exactly on the deadline is what a `wait_frames`/`wait_cycles` sized to
+Landing exactly on the deadline is what a `wait_frames`/`wait_ppu_dots` sized to
 the bound always does, and treating it as an expiry would run `else` on a
 script that did everything it was asked (previously, `within 1 { repeat {
-gb:wait_cycles(70224) } until true } else { check(false, …) }` printed an
+gb:wait_ppu_dots(70224) } until true } else { check(false, …) }` printed an
 expiry line and ran `else`, turning a pass into a CI failure).
 
 **Model ceiling:** only `AUTO DMG CGB SGB SGB2` are registered as model
