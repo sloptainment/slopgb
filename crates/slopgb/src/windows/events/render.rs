@@ -13,11 +13,11 @@ use crate::ui::font::GLYPH_W;
 use crate::ui::text::{draw_text, line_height, measure};
 use crate::ui::widgets::{button, scroll_content, vscrollbar};
 
+use super::geometry::delayed_column_x;
 use super::{
-    BASE_MODE0_START_DOT, BASE_PIXEL0_DOT, DotCallout, EventFrameChoice, EventLayout,
-    EventViewerState, SCANLINE_DOTS, callout_at_cursor, callout_for_dot, event_color,
-    event_dot_position, filtered_events, format_details, format_pc, hblank_start_x,
-    hovered_event_dot, layout, visible_table_rows,
+    DotCallout, EventFrameChoice, EventLayout, EventViewerState, callout_at_cursor,
+    callout_for_dot, event_color, event_dot_position, filtered_events, format_details, format_pc,
+    hblank_start_x, hovered_event_dot, layout, visible_table_rows,
 };
 
 /// Mode region fill colors matching `~/drawing-1.svg`.
@@ -78,14 +78,24 @@ pub fn render_event_viewer(
     let mut callout: Option<(DotCallout, i32, i32)> = None;
 
     if let Some((cursor_x, cursor_y)) = state.hover_canvas {
-        if let Some((event_line, event_dot)) =
-            hovered_event_dot(active_frame, &filtered, &layout_info, cursor_x, cursor_y)
-        {
+        if let Some((event_line, event_dot)) = hovered_event_dot(
+            active_frame,
+            &filtered,
+            &layout_info,
+            cursor_x,
+            cursor_y,
+            state.settings.mode3_delays,
+        ) {
             highlighted_dot = Some((event_line, event_dot));
             let info = callout_for_dot(active_frame, event_line, event_dot);
             callout = Some((info, cursor_x, cursor_y));
-        } else if let Some(info) = callout_at_cursor(active_frame, &layout_info, cursor_x, cursor_y)
-        {
+        } else if let Some(info) = callout_at_cursor(
+            active_frame,
+            &layout_info,
+            cursor_x,
+            cursor_y,
+            state.settings.mode3_delays,
+        ) {
             callout = Some((info, cursor_x, cursor_y));
         }
     } else if let Some(row_index) = state.hover_table_row
@@ -107,6 +117,7 @@ pub fn render_event_viewer(
         active_frame,
         &filtered,
         highlighted_dot,
+        state.settings.mode3_delays,
     );
     if let Some((info, anchor_x, anchor_y)) = callout {
         draw_hover_callout(canvas, &layout_info, info, anchor_x, anchor_y, theme);
@@ -220,31 +231,14 @@ fn draw_screen(
         }
         for screen_x in 0..SCREEN_W {
             let color = screen_pixels[row_offset + screen_x];
-            let mut dest_x = layout_info.screen_rect.x + screen_x as i32 * scale;
-            if mode3_delays {
-                dest_x += pixel_delay_px(frame, layout_info, screen_y, screen_x);
-            }
+            let dest_x = if mode3_delays {
+                delayed_column_x(frame, layout_info, screen_y as u8, screen_x)
+            } else {
+                layout_info.screen_rect.x + screen_x as i32 * scale
+            };
             canvas.fill_rect(Rect::new(dest_x, dest_y, scale, scale), color);
         }
     }
-}
-
-/// Stall before screen pixel (`line`, `column`) shipped, in HBlank-strip px
-/// (the scale `hblank_start_x` uses): its recorded dot past the bare-line dot
-/// for that column. `0` when unrecorded.
-fn pixel_delay_px(
-    frame: &EventFrame,
-    layout_info: &EventLayout,
-    line: usize,
-    column: usize,
-) -> i32 {
-    let shipped = i32::from(frame.pixel_dots[line][column]);
-    if shipped == 0 {
-        return 0;
-    }
-    let max_hblank_dots = (SCANLINE_DOTS - BASE_MODE0_START_DOT).max(1);
-    let delay_dots = (shipped - BASE_PIXEL0_DOT - column as i32).clamp(0, max_hblank_dots);
-    delay_dots * layout_info.hblank_rect.w / max_hblank_dots
 }
 
 fn draw_event_dots(
@@ -253,6 +247,7 @@ fn draw_event_dots(
     frame: &EventFrame,
     filtered: &[HardwareEvent],
     highlighted_dot: Option<(u8, u16)>,
+    mode3_delays: bool,
 ) {
     let saved_clip = canvas.push_clip(layout_info.visual_bounds);
     let dot_size = (layout_info.scale + 1).clamp(3, 7);
@@ -262,7 +257,8 @@ fn draw_event_dots(
         if highlighted_dot == Some((event.line, event.dot)) {
             continue;
         }
-        let (dot_x, dot_y) = event_dot_position(frame, layout_info, event.line, event.dot);
+        let (dot_x, dot_y) =
+            event_dot_position(frame, layout_info, event.line, event.dot, mode3_delays);
         let color = event_color(event.kind);
         canvas.fill_rect(
             Rect::new(dot_x - half_size, dot_y - half_size, dot_size, dot_size),
@@ -272,7 +268,7 @@ fn draw_event_dots(
 
     // Draw the highlighted dot on top so it is never buried under neighbors.
     if let Some((hl_line, hl_dot)) = highlighted_dot {
-        let (dot_x, dot_y) = event_dot_position(frame, layout_info, hl_line, hl_dot);
+        let (dot_x, dot_y) = event_dot_position(frame, layout_info, hl_line, hl_dot, mode3_delays);
         let marker_size = dot_size + 2;
         let marker_half = marker_size / 2;
         let marker_rect = Rect::new(

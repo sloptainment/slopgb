@@ -101,8 +101,8 @@ fn cycle_helper_callout_covers_all_four_modes_and_black_overhang() {
     // Hovering inside the black overhang on scanline 20 reports Mode 3 + dots until Mode 0.
     let overhang_x = (start_line10 + start_line20) / 2;
     let overhang_y = layout_info.screen_rect.y + 20 * layout_info.scale + 1;
-    let overhang_callout =
-        callout_at_cursor(&frame, &layout_info, overhang_x, overhang_y).expect("overhang callout");
+    let overhang_callout = callout_at_cursor(&frame, &layout_info, overhang_x, overhang_y, false)
+        .expect("overhang callout");
     assert_eq!(overhang_callout.mode, 3);
     assert!(overhang_callout.relative_dot >= BASE_MODE0_START_DOT - MODE3_START_DOT);
     assert!(overhang_callout.next_dots > 0);
@@ -222,9 +222,9 @@ fn clicking_settings_button_and_event_dots_behave_as_expected() {
         },
     ));
 
-    let (dot_x, dot_y) = event_dot_position(&frame, &layout_info, 147, 200);
+    let (dot_x, dot_y) = event_dot_position(&frame, &layout_info, 147, 200, false);
     assert_eq!(
-        hovered_event_dot(&frame, &frame.events, &layout_info, dot_x, dot_y),
+        hovered_event_dot(&frame, &frame.events, &layout_info, dot_x, dot_y, false),
         Some((147, 200))
     );
     assert_eq!(
@@ -443,4 +443,56 @@ fn mode3_delays_checkbox_chooses_where_the_delay_is_drawn() {
         toggle.y + 2
     ));
     assert!(!state.settings.mode3_delays);
+}
+
+/// The Event Viewer drawn at 640x560, with its layout.
+fn render_viewer(gb: &GameBoy, mode3_delays: bool) -> (Vec<u32>, events::EventLayout) {
+    let (width, height) = (640usize, 560usize);
+    let mut buf = vec![0u32; width * height];
+    let mut state = EventViewerState::default();
+    state.settings.mode3_delays = mode3_delays;
+    let area = Rect::new(0, 0, width as i32, height as i32);
+    {
+        let mut canvas = Canvas::new(&mut buf, width, height);
+        render::render_event_viewer(gb, &mut canvas, area, &Theme::BGB, &state);
+    }
+    (buf, layout(area))
+}
+
+#[test]
+fn delayed_rows_map_dots_and_the_cursor_through_the_drawn_pixels() {
+    let gb = machine_with_object_on_line10();
+    let (frame, _) = gb.event_frames().expect("event log active");
+    let (buf, layout_info) = render_viewer(&gb, true);
+    let canvas_at = |x: i32, y: i32| buf[y as usize * 640 + x as usize];
+    let white = frame.screen[10 * 160];
+    let ships = frame.pixel_dots[10];
+
+    // A pixel's ship dot lands on that drawn pixel, and hovering it reads
+    // the dot back with the pixel's column.
+    for column in [0usize, 50] {
+        let (x, y) = event_dot_position(frame, &layout_info, 10, ships[column], true);
+        assert_eq!(canvas_at(x, y), white, "column {column} drawn at its dot");
+        let callout = callout_at_cursor(frame, &layout_info, x, y, true).expect("callout");
+        assert_eq!(callout.mode, 3);
+        assert_eq!(callout.scanline_dot, ships[column]);
+        assert_eq!(callout.relative_dot, column as i32);
+    }
+
+    // A stall dot lands in the black delay before column 0 and reads back.
+    let stall_dot = ships[0] - 5;
+    let (x, y) = event_dot_position(frame, &layout_info, 10, stall_dot, true);
+    assert_eq!(canvas_at(x, y), 0, "stall dot inside the black delay");
+    let callout = callout_at_cursor(frame, &layout_info, x, y, true).expect("callout");
+    assert_eq!(callout.mode, 3);
+    assert!(
+        callout.scanline_dot.abs_diff(stall_dot) <= 1,
+        "{}",
+        callout.scanline_dot
+    );
+
+    // A line with no delay keeps one pixel column per dot from column 0.
+    let bare_ship = frame.pixel_dots[20][30];
+    let (x, _) = event_dot_position(frame, &layout_info, 20, bare_ship, true);
+    assert_eq!(x, layout_info.screen_rect.x + 30 * layout_info.scale);
 }

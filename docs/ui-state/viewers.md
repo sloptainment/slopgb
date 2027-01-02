@@ -96,7 +96,8 @@ button). Opened via Debugger → Window → `Event viewer`, game right-click →
   `Ppu::pixels_shipped`): one per dot on a bare line from `BASE_PIXEL0_DOT` (97), SCX
   delaying every pixel and an object only the pixels from its column on
   (`event_log_records_the_dot_each_pixel_ships`).
-- **Canvas + cycle helper (`windows/events.rs`, `windows/events/render.rs`)**:
+- **Canvas + cycle helper (`windows/events.rs`, `windows/events/render.rs`, the
+  dot ⇄ canvas mapping in `windows/events/geometry.rs`)**:
   integer-scaled `160×144` screen flanked by proportional Mode 2 (left), Mode 0 HBlank
   (right), and Mode 1 VBlank (bottom) strips. Each visible scanline shifts its Mode 0
   green starting column individually according to its recorded `mode0_start`, filling
@@ -105,8 +106,10 @@ button). Opened via Debugger → Window → `Event viewer`, game right-click →
   default), inside the screen row where each stall happened, every pixel shifted right
   by the stall before it (`pixel_dots`) so the row runs into the overhang and the
   screen distorts; unchecked, as one block at the start of the HBlank strip with the
-  screen undistorted. The hover callout and the event dots keep the undistorted
-  mapping either way. Hovering draws a callout showing `LY`, relative
+  screen undistorted. The event dots and the hover callout follow whichever is drawn:
+  checked, a pixel's ship dot lands on that pixel and a stall dot in the black gap
+  before the next one, and hovering reads the pixel's column and ship dot back
+  (`delayed_rows_map_dots_and_the_cursor_through_the_drawn_pixels`). Hovering draws a callout showing `LY`, relative
   `dot` (negative from Mode 3 start in Mode 2, `0..159` screen offset in Mode 3,
   positive from Mode 3 start in Mode 0, offset from Mode 1 start in VBlank), `mode`,
   and `Next` (dots remaining until the next mode).
