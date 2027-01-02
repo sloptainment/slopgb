@@ -794,12 +794,13 @@ fn menu_arrows_wrap_skip_disabled_entries_and_switch_menus() {
     assert_ne!(fp.picker.tree_enabled(), tree);
 }
 
+#[cfg(unix)]
 #[test]
 fn prompt_buttons_stay_in_the_panel_at_every_window_size() {
     for scale in 1..=6 {
         let (w, h) = (160 * scale, 144 * scale);
         let panel = layout(w, h, false, false).panel;
-        let (_dir, mut fp) = picker_trashing_with(no_trash);
+        let (dir, mut fp) = picker_trashing_with(no_trash);
         for key in [Key::Delete, Key::Enter] {
             assert_eq!(fp.feed_key(key), Outcome::None);
             render(&mut fp, w, h, &Theme::LIGHT);
@@ -814,6 +815,7 @@ fn prompt_buttons_stay_in_the_panel_at_every_window_size() {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
