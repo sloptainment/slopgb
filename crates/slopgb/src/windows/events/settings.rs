@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Richard Moch
 
 //! Separate Settings window for the Event Viewer (`Frame: Prev / Curr`,
-//! `Show Reads`, and the collapsible `Events to show` checkbox tree).
+//! `Show Reads`, `Mode 3 delays`, and the collapsible `Events to show`
+//! checkbox tree).
 
 use slopgb_core::EventKind;
 
@@ -91,6 +92,7 @@ pub fn tree_rows(settings: &EventSettings) -> Vec<TreeRow> {
 pub struct SettingsLayout {
     pub frame_radios: Vec<Rect>,
     pub show_reads_box: Rect,
+    pub mode3_delays_box: Rect,
     pub tree_frame: Rect,
     pub tree_body: Rect,
 }
@@ -105,7 +107,10 @@ pub fn layout(area: Rect) -> SettingsLayout {
     let show_reads_y = area.y + 8 + row_h + 6;
     let show_reads_box = checkbox_rect(area.x + 6, show_reads_y, "Show Reads");
 
-    let tree_top = show_reads_y + row_h + 10;
+    let mode3_delays_y = show_reads_y + row_h + 6;
+    let mode3_delays_box = checkbox_rect(area.x + 6, mode3_delays_y, "Mode 3 delays");
+
+    let tree_top = mode3_delays_y + row_h + 10;
     let tree_frame = Rect::new(
         area.x + 6,
         tree_top,
@@ -122,6 +127,7 @@ pub fn layout(area: Rect) -> SettingsLayout {
     SettingsLayout {
         frame_radios,
         show_reads_box,
+        mode3_delays_box,
         tree_frame,
         tree_body,
     }
@@ -156,6 +162,11 @@ pub fn on_click(state: &mut EventSettingsState, area: Rect, px: i32, py: i32) ->
 
     if layout_info.show_reads_box.contains(px, py) {
         state.settings.show_reads = !state.settings.show_reads;
+        return true;
+    }
+
+    if layout_info.mode3_delays_box.contains(px, py) {
+        state.settings.mode3_delays = !state.settings.mode3_delays;
         return true;
     }
 
@@ -227,6 +238,14 @@ pub fn render_settings(canvas: &mut Canvas, area: Rect, theme: &Theme, state: &E
         layout_info.show_reads_box.y,
         state.settings.show_reads,
         "Show Reads",
+        theme,
+    );
+    checkbox(
+        canvas,
+        layout_info.mode3_delays_box.x,
+        layout_info.mode3_delays_box.y,
+        state.settings.mode3_delays,
+        "Mode 3 delays",
         theme,
     );
 

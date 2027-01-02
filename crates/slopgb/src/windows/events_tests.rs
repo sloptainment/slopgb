@@ -9,10 +9,10 @@ use crate::symbols::SymbolTable;
 use crate::ui::Theme;
 use crate::ui::canvas::{Canvas, Rect};
 use crate::windows::events::{
-    self, BASE_MODE0_START_DOT, EventClickAction, EventFrameChoice, EventGroup, EventSettings,
-    EventViewerState, MODE3_START_DOT, SCANLINE_DOTS, VBLANK_TOTAL_DOTS, callout_at_cursor,
-    callout_for_dot, event_dot_position, format_details, format_pc, hblank_start_x,
-    hovered_event_dot, layout, render, settings,
+    self, BASE_MODE0_START_DOT, BASE_PIXEL0_DOT, EventClickAction, EventFrameChoice, EventGroup,
+    EventSettings, EventViewerState, MODE3_START_DOT, SCANLINE_DOTS, VBLANK_TOTAL_DOTS,
+    callout_at_cursor, callout_for_dot, event_dot_position, format_details, format_pc,
+    hblank_start_x, hovered_event_dot, layout, render, settings,
 };
 
 fn sample_event(
@@ -60,8 +60,8 @@ fn layout_uses_largest_integer_scale_that_fits() {
 #[test]
 fn cycle_helper_callout_covers_all_four_modes_and_black_overhang() {
     let mut frame = EventFrame::empty();
-    // Scanline 10 has a bare Mode 0 start (254); scanline 20 extends Mode 3 to dot 304.
-    frame.mode0_start[10] = 254;
+    // Scanline 10 has a bare Mode 0 start; scanline 20 extends Mode 3 to dot 304.
+    frame.mode0_start[10] = BASE_MODE0_START_DOT as u16;
     frame.mode0_start[20] = 304;
 
     // Mode 2: negative offset from start of Mode 3, Next = dots until Mode 3.
@@ -334,4 +334,113 @@ fn render_event_viewer_and_settings_draw_without_panic() {
     }
     assert!(sbuf.contains(&Theme::BGB.text), "Settings text rendered");
     let _ = EventSettings::default();
+}
+
+/// A DMG machine with one 8x8 object on line 10 at OAM X 8 (an 11-dot Mode 3
+/// penalty before screen column 0, Pan Docs "OBJ penalty algorithm"), every
+/// palette white so no screen pixel is black, event logging on and a complete
+/// `Prev` frame captured.
+fn machine_with_object_on_line10() -> GameBoy {
+    let program = [
+        0xAF, 0xE0, 0x40, // xor a ; ldh (LCDC), a
+        0x21, 0x00, 0xFE, // ld hl, 0xFE00
+        0x06, 0xA0, // ld b, 160
+        0x22, 0x05, 0x20, 0xFC, // clear: ld (hl+), a ; dec b ; jr nz, clear
+        0x21, 0x00, 0xFE, // ld hl, 0xFE00
+        0x36, 0x1A, 0x23, // ld (hl), 26 ; inc hl  (Y 26 = line 10)
+        0x36, 0x08, // ld (hl), 8
+        0xAF, 0xE0, 0x47, 0xE0, 0x48, // xor a ; ldh (BGP), a ; ldh (OBP0), a
+        0x3E, 0x93, 0xE0, 0x40, // ld a, 0x93 ; ldh (LCDC), a
+        0x18, 0xFE, // jr -2
+    ];
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x0100..0x0100 + program.len()].copy_from_slice(&program);
+    let mut gb = GameBoy::new(Model::Dmg, rom).unwrap();
+    gb.run_frame();
+    gb.run_frame();
+    gb.set_event_logging(true);
+    gb.run_frame();
+    gb.run_frame();
+    gb
+}
+
+#[test]
+fn mode_boundaries_match_the_core_ff41_dots() {
+    let gb = machine_with_object_on_line10();
+    let (prev_frame, _) = gb.event_frames().expect("event log active");
+    // Line 20 has no object, SCX 0: its Mode 0 dot is the bare-line base.
+    assert_eq!(i32::from(prev_frame.mode0_start[20]), BASE_MODE0_START_DOT);
+    assert_eq!(i32::from(prev_frame.pixel_dots[20][0]), BASE_PIXEL0_DOT);
+    // Pan Docs "Mode 3 length": the minimum Mode 3 is 160 + 12 = 172 dots.
+    assert_eq!(BASE_MODE0_START_DOT - MODE3_START_DOT, 172);
+}
+
+/// Canvas pixel on `line`'s row at `column` logical-px from the screen's
+/// left edge (the HBlank strip starts at 160).
+fn canvas_pixel(gb: &GameBoy, mode3_delays: bool, line: i32, column: i32) -> u32 {
+    let (width, height) = (640usize, 560usize);
+    let mut buf = vec![0u32; width * height];
+    let mut state = EventViewerState::default();
+    state.settings.mode3_delays = mode3_delays;
+    let area = Rect::new(0, 0, width as i32, height as i32);
+    {
+        let mut canvas = Canvas::new(&mut buf, width, height);
+        render::render_event_viewer(gb, &mut canvas, area, &Theme::BGB, &state);
+    }
+    let layout_info = layout(area);
+    let x = layout_info.screen_rect.x + column * layout_info.scale + 1;
+    let y = layout_info.screen_rect.y + line * layout_info.scale + 1;
+    buf[y as usize * width + x as usize]
+}
+
+#[test]
+fn mode3_delays_checkbox_chooses_where_the_delay_is_drawn() {
+    let gb = machine_with_object_on_line10();
+    let (prev_frame, _) = gb.event_frames().expect("event log active");
+    let white = prev_frame.screen[10 * 160];
+    assert_ne!(white, 0, "screen pixels are not black");
+    assert!(EventSettings::default().mode3_delays, "on by default");
+
+    // Off: the screen is undistorted and the delay is black at HBlank's start.
+    assert_eq!(
+        canvas_pixel(&gb, false, 10, 0),
+        white,
+        "off: column 0 drawn"
+    );
+    assert_eq!(canvas_pixel(&gb, false, 10, 161), 0, "off: HBlank overhang");
+
+    // On: the delay sits where it happened, before column 0, pushing the row
+    // right into the overhang. Line 20 has no delay and stays undistorted.
+    assert_eq!(
+        canvas_pixel(&gb, true, 20, 0),
+        white,
+        "on: bare line column 0"
+    );
+    assert_eq!(
+        canvas_pixel(&gb, true, 20, 161),
+        0x0048_F04B,
+        "on: bare HBlank"
+    );
+    assert_eq!(
+        canvas_pixel(&gb, true, 10, 0),
+        0,
+        "on: delay before column 0"
+    );
+    assert_eq!(
+        canvas_pixel(&gb, true, 10, 161),
+        white,
+        "on: row pushed right"
+    );
+
+    let area = Rect::new(0, 0, 230, 480);
+    let settings_layout = settings::layout(area);
+    let mut state = settings::EventSettingsState::default();
+    let toggle = settings_layout.mode3_delays_box;
+    assert!(settings::on_click(
+        &mut state,
+        area,
+        toggle.x + 2,
+        toggle.y + 2
+    ));
+    assert!(!state.settings.mode3_delays);
 }

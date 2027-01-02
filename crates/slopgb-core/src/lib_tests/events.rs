@@ -159,3 +159,80 @@ fn event_log_captures_breakpoint_and_exception() {
     assert!(saw_exception, "expected Exception event");
     assert!(saw_breakpoint, "expected Breakpoint event");
 }
+
+/// A complete logged DMG frame, after `setup` runs and the CPU spins.
+fn logged_frame(setup: &[u8]) -> EventFrame {
+    let mut program = setup.to_vec();
+    program.extend_from_slice(&[0x18, 0xFE]); // jr -2
+    let mut gameboy = GameBoy::new(Model::Dmg, exc_rom(&program)).unwrap();
+    gameboy.run_frame();
+    gameboy.run_frame();
+    gameboy.set_event_logging(true);
+    gameboy.run_frame();
+    gameboy.run_frame();
+    let (prev_frame, _) = gameboy.event_frames().expect("event log active");
+    prev_frame.clone()
+}
+
+/// Recorded Mode 0 dot of line 10 in a complete DMG frame.
+fn line10_mode0_dot(setup: &[u8]) -> u16 {
+    logged_frame(setup).mode0_start[10]
+}
+
+/// LCD off, clear OAM, one 8x8 object on line 10 at OAM X `x`, LCD on with
+/// objects enabled.
+fn one_object_on_line10(oam_x: u8) -> Vec<u8> {
+    vec![
+        0xAF, 0xE0, 0x40, // xor a ; ldh (LCDC), a
+        0x21, 0x00, 0xFE, // ld hl, 0xFE00
+        0x06, 0xA0, // ld b, 160
+        0x22, 0x05, 0x20, 0xFC, // clear: ld (hl+), a ; dec b ; jr nz, clear
+        0x21, 0x00, 0xFE, // ld hl, 0xFE00
+        0x36, 0x1A, 0x23, // ld (hl), 26 ; inc hl  (Y 26 = line 10)
+        0x36, oam_x, // ld (hl), oam_x
+        0x3E, 0x93, 0xE0, 0x40, // ld a, 0x93 ; ldh (LCDC), a
+    ]
+}
+
+#[test]
+fn event_log_mode0_start_is_where_ff41_first_reads_mode_0() {
+    // Each line records the dot a CPU read of FF41 first sees mode 0, so its
+    // delay over a bare line is the Mode 3 penalty Pan Docs ("Mode 3 length")
+    // counts: SCX % 8 dots, and per object 6 dots plus the wait for the BG
+    // tile under its leftmost pixel (that tile's pixels to its right, minus 2),
+    // or 11 dots at OAM X 0.
+    let bare = line10_mode0_dot(&[]);
+    let scx4 = line10_mode0_dot(&[0x3E, 0x04, 0xE0, 0x43]); // ld a, 4 ; ldh (SCX), a
+    assert_eq!(scx4 - bare, 4, "SCX 4");
+    for (oam_x, penalty) in [(8u8, 11u16), (9, 10), (15, 6), (0, 11)] {
+        let delay = line10_mode0_dot(&one_object_on_line10(oam_x)) - bare;
+        assert_eq!(delay, penalty, "object at OAM X {oam_x}");
+    }
+}
+
+#[test]
+fn event_log_records_the_dot_each_pixel_ships() {
+    // On each Mode 3 dot the PPU either outputs a pixel or stalls (Pan Docs
+    // "STAT", Terminology), so a bare line ships one pixel per dot. SCX % 8
+    // pauses rendering at the start of Mode 3, delaying every pixel; an
+    // object's penalty is paid when the fetcher reaches it, delaying only the
+    // pixels from its column on (Pan Docs "Mode 3 length").
+    let bare = logged_frame(&[]).pixel_dots[10];
+    for column in 0..160 {
+        assert_eq!(bare[column], bare[0] + column as u16, "bare pixel {column}");
+    }
+    let scx4 = logged_frame(&[0x3E, 0x04, 0xE0, 0x43]).pixel_dots[10];
+    for column in 0..160 {
+        assert_eq!(scx4[column] - bare[column], 4, "SCX 4 pixel {column}");
+    }
+    // OAM X 40 puts the object on screen column 32, a tile boundary: 11 dots.
+    let object = logged_frame(&one_object_on_line10(40)).pixel_dots[10];
+    for column in 0..160 {
+        let delay = if column < 32 { 0 } else { 11 };
+        assert_eq!(
+            object[column] - bare[column],
+            delay,
+            "object pixel {column}"
+        );
+    }
+}

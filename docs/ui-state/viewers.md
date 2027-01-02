@@ -86,13 +86,27 @@ button). Opened via Debugger → Window → `Event viewer`, game right-click →
   double-buffered `Prev` (last completed `LY 0..153` frame + screen snapshot) and `Curr`
   (in-progress frame) events across all 41 Emulicious-style categories (PPU registers,
   APU channels/control/wave, WRAM/HRAM/SRAM/VRAM/OAM, HALT + 5 IRQs, Breakpoint,
-  Exception) plus each visible scanline's recorded Mode 3 → Mode 0 transition dot
-  (`EventFrame::mode0_start` via `Ppu::mode0_flip_dot`).
+  Exception) plus each visible scanline's Mode 0 dot (`EventFrame::mode0_start`): the
+  dot FF41 (`Ppu::derived_stat`) first reads mode 0 after mode 3, so its delay over
+  the bare-line `BASE_MODE0_START_DOT` (253) is the line's Mode 3 penalty as Pan Docs
+  "Mode 3 length" counts it (SCX % 8, window, 6-11 dots per object;
+  `event_log_mode0_start_is_where_ff41_first_reads_mode_0`). `MODE3_START_DOT` (81)
+  is FF41's mode-3 dot, 172 dots before the base (`mode_boundaries_match_the_core_ff41_dots`).
+  It also records the dot each screen pixel shipped (`EventFrame::pixel_dots`, from
+  `Ppu::pixels_shipped`): one per dot on a bare line from `BASE_PIXEL0_DOT` (97), SCX
+  delaying every pixel and an object only the pixels from its column on
+  (`event_log_records_the_dot_each_pixel_ships`).
 - **Canvas + cycle helper (`windows/events.rs`, `windows/events/render.rs`)**:
   integer-scaled `160×144` screen flanked by proportional Mode 2 (left), Mode 0 HBlank
   (right), and Mode 1 VBlank (bottom) strips. Each visible scanline shifts its Mode 0
   green starting column individually according to its recorded `mode0_start`, filling
-  the Mode 3 extension gap in black. Hovering draws a callout showing `LY`, relative
+  the Mode 3 penalty gap in black. Settings' `Mode 3 delays` chooses where that black
+  is drawn (`mode3_delays_checkbox_chooses_where_the_delay_is_drawn`): checked (the
+  default), inside the screen row where each stall happened, every pixel shifted right
+  by the stall before it (`pixel_dots`) so the row runs into the overhang and the
+  screen distorts; unchecked, as one block at the start of the HBlank strip with the
+  screen undistorted. The hover callout and the event dots keep the undistorted
+  mapping either way. Hovering draws a callout showing `LY`, relative
   `dot` (negative from Mode 3 start in Mode 2, `0..159` screen offset in Mode 3,
   positive from Mode 3 start in Mode 0, offset from Mode 1 start in VBlank), `mode`,
   and `Next` (dots remaining until the next mode).
@@ -100,5 +114,5 @@ button). Opened via Debugger → Window → `Event viewer`, game right-click →
   Old | New | PC | Details` table with `.sym`-resolved `PC`, abbreviated `Details`,
   draggable scrollbar, and bidirectional hover highlighting (overlapping events at the
   same `(LY, DOT)` all highlight together; clicking a dot scrolls to its first row).
-  The separate Settings window holds `Frame: Prev / Curr`, `Show Reads`, and the
-  collapsible `Events to show` tree.
+  The separate Settings window holds `Frame: Prev / Curr`, `Show Reads`, `Mode 3
+  delays`, and the collapsible `Events to show` tree.

@@ -227,6 +227,12 @@ fn scan_latch_dot(i: u16) -> u16 {
 }
 
 impl Ppu {
+    /// Pixels shipped to the LCD so far on this line's Mode 3 (`0..=160`).
+    /// Pure accessor for the opt-in Event Viewer log.
+    pub(crate) fn pixels_shipped(&self) -> u8 {
+        self.render.lx
+    }
+
     pub(super) fn render_init(&mut self) {
         let r = &mut self.render;
         r.active = true;

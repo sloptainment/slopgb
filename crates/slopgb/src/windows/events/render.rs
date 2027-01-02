@@ -14,9 +14,10 @@ use crate::ui::text::{draw_text, line_height, measure};
 use crate::ui::widgets::{button, scroll_content, vscrollbar};
 
 use super::{
-    DotCallout, EventFrameChoice, EventLayout, EventViewerState, callout_at_cursor,
-    callout_for_dot, event_color, event_dot_position, filtered_events, format_details, format_pc,
-    hblank_start_x, hovered_event_dot, layout, visible_table_rows,
+    BASE_MODE0_START_DOT, BASE_PIXEL0_DOT, DotCallout, EventFrameChoice, EventLayout,
+    EventViewerState, SCANLINE_DOTS, callout_at_cursor, callout_for_dot, event_color,
+    event_dot_position, filtered_events, format_details, format_pc, hblank_start_x,
+    hovered_event_dot, layout, visible_table_rows,
 };
 
 /// Mode region fill colors matching `~/drawing-1.svg`.
@@ -93,7 +94,13 @@ pub fn render_event_viewer(
         highlighted_dot = Some((event.line, event.dot));
     }
 
-    draw_visual_regions(canvas, &layout_info, active_frame, screen_pixels);
+    draw_visual_regions(
+        canvas,
+        &layout_info,
+        active_frame,
+        screen_pixels,
+        state.settings.mode3_delays,
+    );
     draw_event_dots(
         canvas,
         &layout_info,
@@ -151,24 +158,15 @@ fn draw_visual_regions(
     layout_info: &EventLayout,
     frame: &EventFrame,
     screen_pixels: &[u32],
+    mode3_delays: bool,
 ) {
     // Left strip: Mode 2 (OAM scan).
     canvas.fill_rect(layout_info.mode2_rect, COLOR_MODE2);
-
-    // Center: integer-scaled 160x144 Game Boy screen.
     let scale = layout_info.scale;
-    for screen_y in 0..SCREEN_H {
-        let row_offset = screen_y * SCREEN_W;
-        let dest_y = layout_info.screen_rect.y + screen_y as i32 * scale;
-        for screen_x in 0..SCREEN_W {
-            let color = screen_pixels[row_offset + screen_x];
-            let dest_x = layout_info.screen_rect.x + screen_x as i32 * scale;
-            canvas.fill_rect(Rect::new(dest_x, dest_y, scale, scale), color);
-        }
-    }
 
-    // Right strip: Mode 0 (HBlank), with each scanline's start column shifted
-    // individually by its recorded Mode 3 length and the gap filled in black.
+    // Right strip: Mode 0 (HBlank), each scanline's start column shifted by
+    // its recorded Mode 3 penalty and the gap filled in black. Drawn before
+    // the screen, which `mode3_delays` pushes into that gap.
     for line in 0..144u8 {
         let row_y = layout_info.hblank_rect.y + i32::from(line) * scale;
         let green_start = hblank_start_x(frame, layout_info, line);
@@ -185,6 +183,8 @@ fn draw_visual_regions(
         }
     }
 
+    draw_screen(canvas, layout_info, frame, screen_pixels, mode3_delays);
+
     // Bottom strip: Mode 1 (VBlank, LY 144..153).
     canvas.fill_rect(layout_info.vblank_rect, COLOR_MODE1);
 
@@ -193,6 +193,58 @@ fn draw_visual_regions(
     canvas.outline_rect(layout_info.screen_rect, COLOR_BORDER_DARK);
     canvas.outline_rect(layout_info.hblank_rect, COLOR_BORDER_DARK);
     canvas.outline_rect(layout_info.vblank_rect, COLOR_BORDER_DARK);
+}
+
+/// Integer-scaled 160x144 Game Boy screen. With `mode3_delays`, each row is
+/// cleared to black and every pixel shifts right by the Mode 3 stall before
+/// it shipped, so the delays sit where they happened.
+fn draw_screen(
+    canvas: &mut Canvas,
+    layout_info: &EventLayout,
+    frame: &EventFrame,
+    screen_pixels: &[u32],
+    mode3_delays: bool,
+) {
+    let scale = layout_info.scale;
+    for screen_y in 0..SCREEN_H {
+        let row_offset = screen_y * SCREEN_W;
+        let dest_y = layout_info.screen_rect.y + screen_y as i32 * scale;
+        if mode3_delays {
+            let row = Rect::new(
+                layout_info.screen_rect.x,
+                dest_y,
+                layout_info.screen_rect.w,
+                scale,
+            );
+            canvas.fill_rect(row, COLOR_MODE0_STALL);
+        }
+        for screen_x in 0..SCREEN_W {
+            let color = screen_pixels[row_offset + screen_x];
+            let mut dest_x = layout_info.screen_rect.x + screen_x as i32 * scale;
+            if mode3_delays {
+                dest_x += pixel_delay_px(frame, layout_info, screen_y, screen_x);
+            }
+            canvas.fill_rect(Rect::new(dest_x, dest_y, scale, scale), color);
+        }
+    }
+}
+
+/// Stall before screen pixel (`line`, `column`) shipped, in HBlank-strip px
+/// (the scale `hblank_start_x` uses): its recorded dot past the bare-line dot
+/// for that column. `0` when unrecorded.
+fn pixel_delay_px(
+    frame: &EventFrame,
+    layout_info: &EventLayout,
+    line: usize,
+    column: usize,
+) -> i32 {
+    let shipped = i32::from(frame.pixel_dots[line][column]);
+    if shipped == 0 {
+        return 0;
+    }
+    let max_hblank_dots = (SCANLINE_DOTS - BASE_MODE0_START_DOT).max(1);
+    let delay_dots = (shipped - BASE_PIXEL0_DOT - column as i32).clamp(0, max_hblank_dots);
+    delay_dots * layout_info.hblank_rect.w / max_hblank_dots
 }
 
 fn draw_event_dots(

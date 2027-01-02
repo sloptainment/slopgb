@@ -257,8 +257,12 @@ pub struct HardwareEvent {
 #[derive(Clone, Debug)]
 pub struct EventFrame {
     pub events: Vec<HardwareEvent>,
-    /// Exact scanline dot where Mode 3 transitioned to Mode 0 (`0` if unseen).
+    /// Scanline dot where a CPU read of FF41 first sees Mode 0 after Mode 3
+    /// (`0` if unseen).
     pub mode0_start: [u16; 144],
+    /// Scanline dot each pixel (`[line][column]`) shipped to the LCD in
+    /// Mode 3 (`0` if unseen). Stalls leave gaps between consecutive dots.
+    pub pixel_dots: Box<[[u16; 160]; 144]>,
     /// Completed framebuffer snapshot (160x144 XRGB8888) for this frame.
     pub screen: Box<[u32; SCREEN_PIXELS]>,
     /// Whether `screen` holds a captured frame rather than the initial blank fill.
@@ -271,6 +275,7 @@ impl EventFrame {
         Self {
             events: Vec::new(),
             mode0_start: [0; 144],
+            pixel_dots: Box::new([[0; 160]; 144]),
             screen: vec![0x00FF_FFFF; SCREEN_PIXELS]
                 .into_boxed_slice()
                 .try_into()
@@ -282,6 +287,9 @@ impl EventFrame {
     fn reset(&mut self) {
         self.events.clear();
         self.mode0_start.fill(0);
+        for line in self.pixel_dots.iter_mut() {
+            line.fill(0);
+        }
         self.has_screen = false;
     }
 }
@@ -294,6 +302,8 @@ pub struct EventLog {
     last_pc: u16,
     last_pc_bank: u16,
     last_line: u8,
+    last_stat_mode: u8,
+    last_pixels_shipped: u8,
 }
 
 impl EventLog {
@@ -305,8 +315,25 @@ impl EventLog {
             last_pc: 0,
             last_pc_bank: 0,
             last_line: initial_line,
+            last_stat_mode: 0,
+            last_pixels_shipped: 0,
         }
     }
+}
+
+/// Stamp `dot` on the pixels shipped since the last dot (a window start that
+/// skips pixels ships several at once). The count restarts at each Mode 3.
+fn record_shipped_pixels(log: &mut EventLog, line: u8, dot: u16, shipped: u8) {
+    if shipped < log.last_pixels_shipped {
+        log.last_pixels_shipped = 0;
+    }
+    if line < 144 {
+        let row = &mut log.curr.pixel_dots[usize::from(line)];
+        for column in log.last_pixels_shipped..shipped.min(160) {
+            row[usize::from(column)] = dot;
+        }
+    }
+    log.last_pixels_shipped = shipped;
 }
 
 impl Interconnect {
@@ -365,12 +392,18 @@ impl Interconnect {
 
     /// Observe one completed PPU dot for frame rollover and per-line Mode 0
     /// transition capture. No-op when logging is off.
+    ///
+    /// The Mode 0 dot is where FF41 (`Ppu::derived_stat`, the CPU's read)
+    /// turns from mode 3 to 0, so a line's delay over a bare line is its
+    /// Mode 3 penalty as Pan Docs "Mode 3 length" counts it (pinned by
+    /// `event_log_mode0_start_is_where_ff41_first_reads_mode_0`).
     pub(super) fn event_log_ppu_dot(&mut self) {
         if self.event_log.is_none() {
             return;
         }
-        let (line, _) = self.ppu.scan_pos();
-        let flip_dot = self.ppu.mode0_flip_dot();
+        let (line, dot) = self.ppu.scan_pos();
+        let stat_mode = self.ppu.derived_stat() & 0x03;
+        let shipped = self.ppu.pixels_shipped();
         let mut rolled = false;
         if let Some(log) = &mut self.event_log {
             if line == 0 && log.last_line != 0 {
@@ -387,14 +420,16 @@ impl Interconnect {
                 log.curr.reset();
             }
         }
-        if line < 144
-            && flip_dot != 0
-            && let Some(log) = &mut self.event_log
-        {
-            let line_index = usize::from(line);
-            if log.curr.mode0_start[line_index] == 0 {
-                log.curr.mode0_start[line_index] = flip_dot;
+        if let Some(log) = &mut self.event_log {
+            let left_mode3 = log.last_stat_mode == 3 && stat_mode == 0;
+            log.last_stat_mode = stat_mode;
+            if left_mode3 && line < 144 {
+                let line_index = usize::from(line);
+                if log.curr.mode0_start[line_index] == 0 {
+                    log.curr.mode0_start[line_index] = dot;
+                }
             }
+            record_shipped_pixels(log, line, dot, shipped);
         }
     }
 

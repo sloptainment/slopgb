@@ -24,10 +24,17 @@ use crate::ui::widgets::SCROLLBAR_W;
 
 /// Total dots per normal Game Boy scanline (Pan Docs "Rendering").
 pub const SCANLINE_DOTS: i32 = 456;
-/// Dot where Mode 3 starts on a normal scanline in `slopgb-core` (`ppu/mod.rs`).
-pub const MODE3_START_DOT: i32 = 84;
-/// Earliest Mode 0 transition dot on an unobstructed scanline (`ppu/render/mode0.rs`).
-pub const BASE_MODE0_START_DOT: i32 = 254;
+/// Dot where FF41 first reads mode 3 on a normal scanline (`slopgb-core`
+/// `ppu/line_clock.rs` `MODE3_DOT`), in the same dot count as event dots.
+pub const MODE3_START_DOT: i32 = 81;
+/// Dot where FF41 first reads mode 0 on a bare scanline (SCX 0, no window or
+/// objects): 172 dots after [`MODE3_START_DOT`], the minimum Mode 3 length
+/// (Pan Docs "Mode 3 length"). Pinned by `mode_boundaries_match_the_core_ff41_dots`.
+pub const BASE_MODE0_START_DOT: i32 = 253;
+/// Dot screen column 0 ships on a bare scanline; column `n` ships `n` dots
+/// later (one pixel per dot, Pan Docs "STAT" Terminology). Pinned by
+/// `mode_boundaries_match_the_core_ff41_dots`.
+pub const BASE_PIXEL0_DOT: i32 = 97;
 /// Total dots in the 10-line VBlank period (LY 144..153).
 pub const VBLANK_TOTAL_DOTS: i32 = 10 * SCANLINE_DOTS;
 
@@ -156,6 +163,11 @@ impl EventGroup {
 pub struct EventSettings {
     pub frame_choice: EventFrameChoice,
     pub show_reads: bool,
+    /// Where each line's Mode 3 penalty (SCX, window, objects) is drawn in
+    /// black: on, inside the screen row where it happened, pushing the pixels
+    /// after it right into the HBlank strip; off, as one block at the start of
+    /// the HBlank strip with the screen undistorted.
+    pub mode3_delays: bool,
     pub enabled_mask: u64,
     pub expanded_groups: [bool; 5],
 }
@@ -217,6 +229,7 @@ impl Default for EventSettings {
             // immediately. Switch to Curr in Settings when single-stepping.
             frame_choice: EventFrameChoice::Prev,
             show_reads: true,
+            mode3_delays: true,
             enabled_mask: Self::all_mask(),
             expanded_groups: [true; 5],
         }
