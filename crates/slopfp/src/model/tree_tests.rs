@@ -203,3 +203,17 @@ fn wheel_scroll_scrolls_tree_without_navigating_and_snaps_on_key() {
     let snapped = picker.view(5);
     assert!(snapped.tree.highlight.is_some());
 }
+
+#[test]
+fn with_tree_sets_the_pane_and_keeps_the_startup_error() {
+    let missing = std::env::temp_dir().join("slopfp-no-such-folder");
+    let mut p = Picker::new(Mode::Open, missing, &[]).with_tree(false);
+    assert!(!p.tree_enabled());
+    let v = p.view(5);
+    assert!(
+        v.error && v.status.starts_with("cannot read"),
+        "{}",
+        v.status
+    );
+    assert!(p.with_tree(true).tree_enabled());
+}

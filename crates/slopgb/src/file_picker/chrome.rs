@@ -1,30 +1,60 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Richard Moch
 
-//! The picker's bands around the panes: title, navigation (buttons plus the
-//! breadcrumbs or the editable path), the toolbar, the field band (save name
-//! / open / select folder + cancel, or an open prompt's answer), the status
-//! line and the key hints. Each draws its band and registers its click
-//! targets.
+//! The picker's bands around the panes: title with the menu buttons,
+//! navigation (buttons plus the breadcrumbs or the editable path), the save
+//! name, the footer (status, filter, accept + cancel), the key hints, and the
+//! card an open prompt shows over the panes. Each draws its band and
+//! registers its click targets.
 
 use slopfp::{Crumb, Focus, Key, Mode, PromptView, View};
 
-use super::layout::{fit, fit_tail};
+use super::layout::{BAR_H, Layout, fit, fit_tail, wrap};
+use super::menu::Menu;
 use super::{Hit, Hits};
 use crate::ui::Theme;
 use crate::ui::canvas::{Canvas, Rect};
 use crate::ui::text::{draw_text, line_height, measure};
 
 /// Horizontal padding inside a button / text box.
-const BTN_PAD: i32 = 5;
-const SEP: &str = " > ";
+const BTN_PAD: i32 = 8;
+/// Room for the arrow between two breadcrumbs.
+const SEP: &str = "   ";
+/// An icon button's width.
+const ICON_W: i32 = 23;
+/// The prompt card's widest size, padding, and most question lines.
+const CARD_W: i32 = 460;
+const CARD_PAD: i32 = 12;
+const CARD_LINES: i32 = 5;
 
-/// One clickable button.
+/// Which way a small arrow points.
+#[derive(Clone, Copy)]
+pub(super) enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// A 4 px deep solid arrow centred on `(cx, cy)`.
+pub(super) fn arrow(c: &mut Canvas, cx: i32, cy: i32, dir: Arrow, color: u32) {
+    for i in 0..4 {
+        let len = 2 * i + 1;
+        match dir {
+            Arrow::Left => c.vline(cx - 2 + i, cy - i, len, color),
+            Arrow::Right => c.vline(cx + 2 - i, cy - i, len, color),
+            Arrow::Up => c.hline(cx - i, cy - 2 + i, len, color),
+            Arrow::Down => c.hline(cx - i, cy + 2 - i, len, color),
+        }
+    }
+}
+
+/// One clickable button; the `primary` one is filled with the selection
+/// colour.
 struct Button {
     label: &'static str,
     hit: Hit,
-    pressed: bool,
-    enabled: bool,
+    primary: bool,
 }
 
 impl Button {
@@ -32,24 +62,15 @@ impl Button {
         Self {
             label,
             hit,
-            pressed: false,
-            enabled: true,
+            primary: false,
         }
     }
 
-    /// A toolbar button feeding `key` with the listing focused.
-    fn tool(label: &'static str, key: Key) -> Self {
-        Self::new(label, Hit::Tool(key))
-    }
-
-    fn enabled(mut self, on: bool) -> Self {
-        self.enabled = on;
-        self
-    }
-
-    fn pressed(mut self, on: bool) -> Self {
-        self.pressed = on;
-        self
+    fn primary(label: &'static str, hit: Hit) -> Self {
+        Self {
+            primary: true,
+            ..Self::new(label, hit)
+        }
     }
 }
 
@@ -58,27 +79,26 @@ fn button_w(label: &str) -> i32 {
 }
 
 /// Text y that centres one line in `r`.
-fn text_y(r: Rect) -> i32 {
+pub(super) fn text_y(r: Rect) -> i32 {
     r.y + (r.h - line_height()) / 2
 }
 
-/// Draw `b` at `x` filling `band`'s height; returns its rect. A pressed
-/// (toggled-on) button is filled with the selection colour.
+/// Draw `b` at `x` filling `band`'s height; returns its rect.
 fn draw_button(c: &mut Canvas, x: i32, band: Rect, b: &Button, theme: &Theme) -> Rect {
     let r = Rect::new(x, band.y, button_w(b.label), band.h);
-    let (fill, fg) = match (b.pressed, b.enabled) {
-        (true, _) => (theme.selection_bg, theme.selection_fg),
-        (false, true) => (theme.button_face, theme.text),
-        (false, false) => (theme.button_face, theme.disabled_text),
+    let (fill, edge, fg) = if b.primary {
+        (theme.selection_bg, theme.selection_bg, theme.selection_fg)
+    } else {
+        (theme.button_face, theme.border, theme.text)
     };
     c.fill_rect(r, fill);
-    theme.frame(c, r, theme.border);
+    theme.frame(c, r, edge);
     draw_text(c, r.x + BTN_PAD, text_y(r), b.label, fg);
     r
 }
 
 /// Lay `buttons` left to right from `x`, stopping before one would pass
-/// `limit`; enabled ones register their hit. Returns the x after the last.
+/// `limit`; each registers its hit. Returns the x after the last.
 fn button_row(
     c: &mut Canvas,
     band: Rect,
@@ -94,9 +114,7 @@ fn button_row(
             break;
         }
         let r = draw_button(c, x, band, b, theme);
-        if b.enabled {
-            hits.push((r, b.hit.clone()));
-        }
+        hits.push((r, b.hit.clone()));
         x = r.right() + 3;
     }
     x
@@ -112,26 +130,65 @@ fn text_box(c: &mut Canvas, r: Rect, text: &str, focused: bool, theme: &Theme) {
     } else {
         text.to_string()
     };
-    let shown = fit_tail(&shown, r.w - 6);
-    draw_text(c, r.x + 3, text_y(r), &shown, theme.text);
+    let shown = fit_tail(&shown, r.w - 12);
+    draw_text(c, r.x + 6, text_y(r), &shown, theme.text);
 }
 
-pub(super) fn title(c: &mut Canvas, band: Rect, v: &View, theme: &Theme) {
-    draw_text(c, band.x, band.y, &fit(&v.title, band.w), theme.text);
+/// The title, and at the right the two menu buttons (lit while open).
+/// Returns each menu button's rect, which its popup hangs from.
+pub(super) fn title(
+    c: &mut Canvas,
+    band: Rect,
+    v: &View,
+    open: Option<Menu>,
+    theme: &Theme,
+    hits: &mut Hits,
+) -> [(Menu, Rect); 2] {
+    let width = |m: Menu| measure(m.label()) + 2 * BTN_PAD + 12;
+    let view_w = width(Menu::View);
+    let file_w = width(Menu::File);
+    let view = Rect::new(band.right() - view_w, band.y, view_w, band.h);
+    let file = Rect::new(view.x - 2 - file_w, band.y, file_w, band.h);
+    let menus = [(Menu::File, file), (Menu::View, view)];
+    for (m, r) in menus {
+        if open == Some(m) {
+            c.fill_rect(r, theme.button_face);
+            theme.frame(c, r, theme.border);
+        }
+        let x = draw_text(c, r.x + BTN_PAD, text_y(r), m.label(), theme.text);
+        arrow(c, x + 8, r.y + r.h / 2, Arrow::Down, theme.hilight);
+        hits.push((r, Hit::Menu(m)));
+    }
+    let room = (file.x - 6 - band.x).max(0);
+    draw_text(
+        c,
+        band.x + 2,
+        text_y(band),
+        &fit(&v.title, room),
+        theme.text,
+    );
+    menus
 }
 
-/// Back / forward / up / reload, then the breadcrumbs — or, while the path
-/// bar has focus, the editable path. A click on the crumb area's blank part
-/// starts editing the path.
+/// Back / forward / up, then the breadcrumbs — or, while the path bar has
+/// focus, the editable path. A click on the crumb area's blank part starts
+/// editing the path.
 pub(super) fn nav(c: &mut Canvas, band: Rect, v: &View, theme: &Theme, hits: &mut Hits) {
-    let buttons = [
-        Button::tool("<", Key::HistoryBack).enabled(v.can_back),
-        Button::tool(">", Key::HistoryForward).enabled(v.can_forward),
-        Button::tool("^", Key::Parent).enabled(v.can_parent),
-        Button::tool("Reload", Key::Refresh),
-    ];
-    let x = button_row(c, band, band.x, band.right(), &buttons, theme, hits);
-    let field = Rect::new(x + 2, band.y, (band.right() - x - 2).max(0), band.h);
+    let mut x = band.x;
+    for (dir, key, on) in [
+        (Arrow::Left, Key::HistoryBack, v.can_back),
+        (Arrow::Right, Key::HistoryForward, v.can_forward),
+        (Arrow::Up, Key::Parent, v.can_parent),
+    ] {
+        let r = Rect::new(x, band.y, ICON_W, band.h);
+        let color = if on { theme.text } else { theme.disabled_text };
+        arrow(c, r.x + r.w / 2, r.y + r.h / 2, dir, color);
+        if on {
+            hits.push((r, Hit::Tool(key)));
+        }
+        x = r.right();
+    }
+    let field = Rect::new(x + 4, band.y, (band.right() - x - 4).max(0), band.h);
     if v.path_focused {
         text_box(c, field, &v.path_bar, true, theme);
     } else {
@@ -161,23 +218,30 @@ pub(super) fn crumbs_from(crumbs: &[Crumb], avail: i32) -> usize {
     first
 }
 
+/// The arrow between two breadcrumbs; returns the x after it.
+fn crumb_sep(c: &mut Canvas, x: i32, r: Rect, theme: &Theme) -> i32 {
+    let w = measure(SEP);
+    arrow(c, x + w / 2, r.y + r.h / 2, Arrow::Right, theme.hilight);
+    x + w
+}
+
 fn crumbs(c: &mut Canvas, r: Rect, crumbs: &[Crumb], theme: &Theme, hits: &mut Hits) {
     c.fill_rect(r, theme.panel);
     theme.frame(c, r, theme.border);
-    let first = crumbs_from(crumbs, r.w - 6);
+    let first = crumbs_from(crumbs, r.w - 12);
     let y = text_y(r);
-    let mut x = r.x + 3;
+    let mut x = r.x + 6;
     if first > 0 {
         x = draw_text(c, x, y, "..", theme.hilight);
-        x = draw_text(c, x, y, SEP, theme.hilight);
+        x = crumb_sep(c, x, r, theme);
     }
     for (i, crumb) in crumbs.iter().enumerate().skip(first) {
         if i > first {
-            x = draw_text(c, x, y, SEP, theme.hilight);
+            x = crumb_sep(c, x, r, theme);
         }
         let current = i + 1 == crumbs.len();
         let x0 = x;
-        let label = fit(&crumb.label, r.right() - 3 - x);
+        let label = fit(&crumb.label, r.right() - 6 - x);
         x = draw_text(
             c,
             x,
@@ -194,36 +258,94 @@ fn crumbs(c: &mut Canvas, r: Rect, crumbs: &[Crumb], theme: &Theme, hits: &mut H
     }
 }
 
-/// File operations, bookmark, and the view toggles (lit when on).
-pub(super) fn toolbar(
-    c: &mut Canvas,
-    band: Rect,
-    v: &View,
-    tree_on: bool,
-    theme: &Theme,
-    hits: &mut Hits,
-) {
-    let any = v.total > 0;
-    let mut buttons = vec![
-        Button::tool("New folder", Key::NewFolder),
-        Button::tool("Rename", Key::Rename).enabled(any),
-        Button::tool("Delete", Key::Delete).enabled(any),
-        Button::tool("Copy", Key::Copy).enabled(any),
-        Button::tool("Cut", Key::Cut).enabled(any),
-        Button::tool("Paste", Key::Paste).enabled(v.can_paste),
-        Button::tool("Bookmark", Key::Bookmark).pressed(v.bookmarked),
-        Button::tool("Tree", Key::ToggleTree).pressed(tree_on),
-        Button::tool("Hidden", Key::ToggleHidden).pressed(v.show_hidden),
-    ];
-    if !v.filters.is_empty() {
-        buttons.push(Button::tool("All files", Key::ToggleAllFiles).pressed(v.all_files));
-    }
-    button_row(c, band, band.x, band.right(), &buttons, theme, hits);
+/// Save mode's name row; its label turns into the overwrite question.
+pub(super) fn save_name(c: &mut Canvas, band: Rect, v: &View, theme: &Theme, hits: &mut Hits) {
+    let Some(name) = &v.save_name else {
+        return;
+    };
+    let (label, color) = if v.overwrite_pending {
+        ("Overwrite? Enter again:", theme.breakpoint)
+    } else {
+        ("Save as", theme.text)
+    };
+    let x = draw_text(c, band.x + 2, text_y(band), label, color) + 8;
+    let r = Rect::new(x, band.y, (band.right() - x).max(0), band.h);
+    text_box(c, r, name, v.focus == Focus::SaveName, theme);
+    hits.push((r, Hit::Focus(Focus::SaveName)));
 }
 
-/// The answer row: an open prompt's name box + yes/no, else the save name
-/// (Save) or the active file filter, then the accept button and Cancel.
-pub(super) fn field(
+/// The keys that apply right now, as `(key, label)`: the focused pane's, or
+/// an open prompt's.
+pub(super) fn hints(v: &View) -> &'static [(&'static str, &'static str)] {
+    if let Some(p) = &v.prompt {
+        return match (p.danger, p.input.is_some()) {
+            (true, _) => &[
+                ("type delete, Enter", "delete permanently"),
+                ("Esc", "cancel"),
+            ],
+            (false, true) => &[("Enter", "ok"), ("Esc", "cancel")],
+            (false, false) => &[("Enter", "yes"), ("Esc", "no")],
+        };
+    }
+    match v.focus {
+        Focus::Browse => &[
+            ("Tab", "pane"),
+            ("Bksp", "up"),
+            ("Alt+Left/Right", "history"),
+            ("F2", "rename"),
+            ("Del", "delete"),
+            ("^C/^X/^V", "clipboard"),
+            ("^Shift+N", "folder"),
+            ("^D", "bookmark"),
+            ("^L", "path"),
+            ("^H", "hidden"),
+            ("^T", "tree"),
+            ("F5", "reload"),
+        ],
+        Focus::Places => &[
+            ("Enter", "open"),
+            ("Del", "remove bookmark"),
+            ("^D", "bookmark"),
+            ("Tab", "pane"),
+        ],
+        Focus::Tree => &[
+            ("Up/Down", "go"),
+            ("Left/Right", "fold"),
+            ("^T", "hide tree"),
+            ("Tab", "pane"),
+        ],
+        Focus::PathBar => &[("Enter", "go"), ("Tab", "complete"), ("Esc", "back")],
+        Focus::SaveName => &[("Enter", "save"), ("Tab", "pane"), ("Esc", "back")],
+    }
+}
+
+/// The hint line. Hints that don't fit are left off whole, last first.
+pub(super) fn hint(c: &mut Canvas, band: Rect, v: &View, theme: &Theme) {
+    let mut x = band.x + 2;
+    for (key, label) in hints(v) {
+        if x + measure(key) + measure(" ") + measure(label) > band.right() {
+            break;
+        }
+        x = draw_text(c, x, band.y, key, theme.text) + measure(" ");
+        x = draw_text(c, x, band.y, label, theme.hilight) + measure("  ");
+    }
+}
+
+/// Whether the filter (`side_w` wide, ending at `right`) fits beside a status
+/// `text_w` wide starting at `x`, and the width the status may take.
+pub(super) fn footer_split(x: i32, right: i32, text_w: i32, side_w: i32) -> (bool, i32) {
+    let beside = right - side_w - 16 - x;
+    if side_w > 0 && beside >= text_w {
+        (true, beside)
+    } else {
+        (false, (right - x).max(0))
+    }
+}
+
+/// The status, then the file filter (click it to switch to all files and
+/// back), then the accept button and Cancel. The filter gives way to the
+/// status when both don't fit.
+pub(super) fn footer(
     c: &mut Canvas,
     band: Rect,
     v: &View,
@@ -231,70 +353,113 @@ pub(super) fn field(
     theme: &Theme,
     hits: &mut Hits,
 ) {
-    if let Some(p) = &v.prompt {
-        prompt(c, band, p, theme, hits);
-        return;
-    }
     let accept = match mode {
         Mode::Open => "Open",
         Mode::Save => "Save",
         Mode::Directory => "Select this folder",
     };
     let buttons = [
-        Button::new(accept, Hit::Accept),
+        Button::primary(accept, Hit::Accept),
         Button::new("Cancel", Hit::Close),
     ];
-    let right = band.right() - button_w(accept) - button_w("Cancel") - 3;
-    button_row(c, band, right, band.right() + 1, &buttons, theme, hits);
+    let first = band.right() - button_w(accept) - button_w("Cancel") - 3;
+    button_row(c, band, first, band.right() + 1, &buttons, theme, hits);
+    let right = first - 12;
+    let (text, alarm) = if v.prompt.is_some() {
+        ("", false)
+    } else {
+        status_line(v)
+    };
     let y = text_y(band);
-    match (mode, &v.save_name) {
-        (Mode::Save, Some(name)) => {
-            let (label, color) = if v.overwrite_pending {
-                ("Overwrite? Enter again:", theme.breakpoint)
-            } else {
-                ("Save as:", theme.text)
-            };
-            let x = draw_text(c, band.x, y, label, color) + 4;
-            let r = Rect::new(x, band.y, (right - 4 - x).max(0), band.h);
-            text_box(c, r, name, v.focus == Focus::SaveName, theme);
-            hits.push((r, Hit::Focus(Focus::SaveName)));
-        }
-        _ if !v.filters.is_empty() => {
-            let shown = if v.all_files {
-                "Files: all".to_string()
-            } else {
-                let exts: Vec<String> = v.filters.iter().map(|e| format!("*.{e}")).collect();
-                format!("Files: {}", exts.join(" "))
-            };
-            draw_text(
-                c,
-                band.x,
-                y,
-                &fit(&shown, right - 4 - band.x),
-                theme.hilight,
-            );
-        }
-        _ => {}
+    let side = if v.filters.is_empty() {
+        String::new()
+    } else if v.all_files {
+        "All files".to_string()
+    } else {
+        let exts: Vec<String> = v.filters.iter().map(|e| format!("*.{e}")).collect();
+        exts.join(" ")
+    };
+    let x = band.x + 2;
+    let side_x = right - measure(&side);
+    let (show_side, room) = footer_split(x, right, measure(text), measure(&side));
+    if show_side {
+        draw_text(c, side_x, y, &side, theme.hilight);
+        let r = Rect::new(side_x - 4, band.y, right - side_x + 8, band.h);
+        hits.push((r, Hit::Tool(Key::ToggleAllFiles)));
     }
+    let color = if alarm { theme.breakpoint } else { theme.text };
+    draw_text(c, x, y, &fit(text, room), color);
 }
 
-/// An open prompt's answer row: the name box (name prompts) and OK/Cancel,
-/// Yes/No for a confirmation, or the permanent delete's button, answer box
-/// and Cancel. Its question shows on the status line.
-fn prompt(c: &mut Canvas, band: Rect, p: &PromptView, theme: &Theme, hits: &mut Hits) {
+/// An open prompt as a card over the panes: its question, the answer box
+/// (name prompts and the permanent delete), and its buttons. In a tiny window
+/// the question loses lines and the card moves up, so the buttons stay in
+/// the panel.
+pub(super) fn prompt(
+    c: &mut Canvas,
+    lay: &Layout,
+    v: &View,
+    p: &PromptView,
+    theme: &Theme,
+    hits: &mut Hits,
+) {
+    let (text, alarm) = status_line(v);
+    let (panel, top) = (lay.panel, lay.nav.bottom());
+    let w = CARD_W.min(lay.nav.w);
+    let inner_w = (w - 2 * CARD_PAD).max(0);
+    let input_h = if p.input.is_some() { BAR_H + 8 } else { 0 };
+    let line_h = line_height() + 2;
+    let fixed = 2 * CARD_PAD + 8 + input_h + BAR_H;
+    let max_lines = ((panel.h - fixed) / line_h).clamp(1, CARD_LINES);
+    let lines = wrap(text, inner_w, max_lines as usize);
+    let h = fixed + lines.len() as i32 * line_h;
+    let y = top + ((panel.bottom() - top - h) / 3).max(0);
+    let card = Rect::new(
+        lay.nav.x + (lay.nav.w - w) / 2,
+        y.min(panel.bottom() - h),
+        w,
+        h,
+    );
+    c.fill_rect(card, theme.bg);
+    theme.frame(
+        c,
+        card,
+        if p.danger {
+            theme.breakpoint
+        } else {
+            theme.accent
+        },
+    );
+    let x = card.x + CARD_PAD;
+    let mut y = card.y + CARD_PAD;
+    let color = if alarm { theme.breakpoint } else { theme.text };
+    for line in &lines {
+        draw_text(c, x, y, line, color);
+        y += line_h;
+    }
+    y += 8;
+    if let Some(input) = &p.input {
+        text_box(c, Rect::new(x, y, inner_w, BAR_H), input, true, theme);
+        y += input_h;
+    }
+    let band = Rect::new(x, y, inner_w, BAR_H);
+    prompt_buttons(c, band, p, theme, hits);
+}
+
+/// OK / Cancel for a name, Yes / No for a confirmation, or the permanent
+/// delete's button and Cancel.
+fn prompt_buttons(c: &mut Canvas, band: Rect, p: &PromptView, theme: &Theme, hits: &mut Hits) {
     if p.danger {
         // The irreversible answer is Enter with the word typed into the
         // box, and its button sits at the far left, away from where the
-        // trash prompt's Yes was, so a double-click on Yes lands on Cancel
-        // instead. Cancel is always drawn; Delete only where it fits clear
-        // of Cancel (on a narrow band Enter is the way to confirm).
+        // trash prompt's Yes was. Cancel is always drawn; Delete only where
+        // it fits clear of Cancel (on a narrow card Enter is the way to
+        // confirm).
         let delete = Button::new("Delete permanently", Hit::Prompt(Key::Enter));
         let cancel = Button::new("Cancel", Hit::Prompt(Key::Cancel));
         let cancel_x = band.right() - button_w("Cancel");
         button_row(c, band, cancel_x, band.right() + 1, &[cancel], theme, hits);
-        let x = button_row(c, band, band.x, cancel_x - 6, &[delete], theme, hits);
-        let field = Rect::new(x, band.y, (cancel_x - 4 - x).max(0), band.h);
-        text_box(c, field, p.input.as_deref().unwrap_or(""), true, theme);
+        button_row(c, band, band.x, cancel_x - 6, &[delete], theme, hits);
         return;
     }
     let (yes, no) = if p.input.is_some() {
@@ -303,31 +468,15 @@ fn prompt(c: &mut Canvas, band: Rect, p: &PromptView, theme: &Theme, hits: &mut 
         ("Yes", "No")
     };
     let buttons = [
-        Button::new(yes, Hit::Prompt(Key::Enter)),
+        Button::primary(yes, Hit::Prompt(Key::Enter)),
         Button::new(no, Hit::Prompt(Key::Cancel)),
     ];
     let right = band.right() - button_w(yes) - button_w(no) - 3;
     button_row(c, band, right, band.right() + 1, &buttons, theme, hits);
-    if let Some(input) = &p.input {
-        text_box(
-            c,
-            Rect::new(band.x, band.y, (right - 4 - band.x).max(0), band.h),
-            input,
-            true,
-            theme,
-        );
-    }
 }
 
-/// The status line.
-pub(super) fn status(c: &mut Canvas, band: Rect, v: &View, theme: &Theme) {
-    let (text, alarm) = status_line(v);
-    let color = if alarm { theme.breakpoint } else { theme.text };
-    draw_text(c, band.x, band.y, &fit(text, band.w), color);
-}
-
-/// The status line's text and whether it is red: an open prompt's question
-/// (red when irreversible), else the picker's status (red for an error). A
+/// The status text and whether it is red: an open prompt's question (red
+/// when irreversible), else the picker's status (red for an error). A
 /// prompt's refused answer ("enter a name") is an error while the prompt
 /// stays open, so it shows until the next key.
 pub(super) fn status_line(v: &View) -> (&str, bool) {
@@ -335,27 +484,4 @@ pub(super) fn status_line(v: &View) -> (&str, bool) {
         Some(p) if !v.error => (&p.message, p.danger),
         _ => (&v.status, v.error),
     }
-}
-
-/// The keys that apply right now (the focused pane's, or a prompt's).
-pub(super) fn hint(c: &mut Canvas, band: Rect, v: &View, theme: &Theme) {
-    let text = if let Some(p) = &v.prompt {
-        if p.danger {
-            "type delete, then Enter = delete permanently   Esc = keep it"
-        } else {
-            "Enter = yes / OK   Esc = no / cancel"
-        }
-    } else {
-        match v.focus {
-            Focus::Places => "Enter open  Del remove bookmark  ^D bookmark here  Tab next pane",
-            Focus::Tree => "Up/Down go  Left/Right fold  Enter fold  Tab next pane  ^T hide tree",
-            Focus::PathBar => "Tab complete  Enter go  Esc or ^L back to the list",
-            Focus::SaveName => "Enter save  Tab next pane  Esc back to the list",
-            Focus::Browse => {
-                "Tab pane  Alt+Left/Right history  Bksp up  F2 rename  Del delete  \
-                 ^C ^X ^V  ^Shift+N folder  ^D bookmark  ^L path  ^H hidden  F5 reload"
-            }
-        }
-    };
-    draw_text(c, band.x, band.y, &fit(text, band.w), theme.hilight);
 }

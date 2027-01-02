@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Richard Moch
 
 use super::chrome::{crumbs_from, status_line};
-use super::layout::{columns, fit, fit_tail, layout};
+use super::layout::{columns, fit, fit_tail, layout, wrap};
 use super::*;
 use slopfp::Entry;
 use winit::keyboard::ModifiersState;
@@ -43,6 +43,12 @@ fn rect_of(fp: &FilePicker, want: &Hit) -> Rect {
 fn click(fp: &mut FilePicker, want: &Hit, double: bool) -> Outcome {
     let r = rect_of(fp, want);
     fp.on_click(r.x + r.w / 2, r.y + r.h / 2, double)
+}
+
+fn open_menu(fp: &mut FilePicker, menu: Menu) {
+    render(fp, W, H, &Theme::LIGHT);
+    assert_eq!(click(fp, &Hit::Menu(menu), false), Outcome::None);
+    render(fp, W, H, &Theme::LIGHT);
 }
 
 // ---- winit_key_to_picker mapping table ------------------------------------
@@ -159,7 +165,7 @@ fn purposes_filter_by_their_file_types() {
 
 #[test]
 fn side_panes_drop_out_tree_first_as_the_window_narrows() {
-    let wide = layout(W, H, true);
+    let wide = layout(W, H, true, false);
     assert!(wide.places.is_some() && wide.tree.is_some());
     let a = wide.places.unwrap();
     let b = wide.tree.unwrap();
@@ -169,22 +175,25 @@ fn side_panes_drop_out_tree_first_as_the_window_narrows() {
     );
     assert_eq!(wide.list.right(), wide.panel.right() - layout::PAD);
 
-    assert!(layout(W, H, false).tree.is_none(), "tree toggled off");
-    let mid = layout(560, H, true);
+    assert!(
+        layout(W, H, false, false).tree.is_none(),
+        "tree toggled off"
+    );
+    let mid = layout(560, H, true, false);
     assert!(mid.places.is_some() && mid.tree.is_none());
-    let narrow = layout(320, H, true);
+    let narrow = layout(320, H, true, false);
     assert!(narrow.places.is_none() && narrow.tree.is_none());
     assert!(narrow.list.w > 0);
 }
 
 #[test]
 fn the_panel_grows_with_the_window_up_to_a_cap() {
-    let small = layout(480, 432, true).panel;
-    let big = layout(1280, 1152, true).panel;
+    let small = layout(480, 432, true, false).panel;
+    let big = layout(1280, 1152, true, false).panel;
     assert!(big.w > small.w && big.h > small.h);
-    let huge = layout(4000, 3000, true).panel;
+    let huge = layout(4000, 3000, true, false).panel;
     assert!(huge.w < 4000 && huge.h < 3000, "capped on a huge window");
-    let zero = layout(0, 0, true);
+    let zero = layout(0, 0, true, false);
     assert_eq!((zero.panel.w, zero.panel.h), (0, 0));
 }
 
@@ -466,12 +475,16 @@ fn an_open_prompt_leaves_only_its_buttons_clickable() {
 }
 
 #[test]
-fn toolbar_buttons_act_on_the_listing_whatever_has_focus() {
+fn menu_entries_act_on_the_listing_whatever_has_focus() {
     let mut fp = picker_with(Mode::Save, vec![file("a.gb")]);
     fp.picker.set_focus(Focus::SaveName);
-    render(&mut fp, W, H, &Theme::CLASSIC);
+    open_menu(&mut fp, Menu::File);
+    assert!(
+        !fp.hits.iter().any(|(_, h)| *h == Hit::Tool(Key::Paste)),
+        "nothing to paste yet"
+    );
     assert_eq!(click(&mut fp, &Hit::Tool(Key::Copy), false), Outcome::None);
-    render(&mut fp, W, H, &Theme::CLASSIC);
+    open_menu(&mut fp, Menu::File);
     assert!(
         fp.hits.iter().any(|(_, h)| *h == Hit::Tool(Key::Paste)),
         "Paste becomes clickable once something is copied"
@@ -633,4 +646,198 @@ fn nav_repeat_gate_allows_scroll_keys_in_picker_only_without_alt() {
         KeyCode::Delete,
         none
     ));
+}
+
+#[test]
+fn the_menus_hold_every_operation_and_toggle() {
+    let dir = std::env::temp_dir().join(format!("slopgb-fp-menus-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.gb"), b"x").unwrap();
+    let picker = Picker::new(Mode::Open, &dir, &["gb"])
+        .with_trash(no_trash)
+        .with_tree(false);
+    let mut fp = FilePicker::new(PathPurpose::LoadRom, picker);
+    assert!(!fp.picker.tree_enabled());
+    assert_eq!(fp.feed_key(Key::Copy), Outcome::None);
+    for (menu, keys) in [
+        (
+            Menu::File,
+            vec![
+                Key::NewFolder,
+                Key::Rename,
+                Key::Delete,
+                Key::Cut,
+                Key::Copy,
+                Key::Paste,
+                Key::Bookmark,
+            ],
+        ),
+        (
+            Menu::View,
+            vec![
+                Key::ToggleTree,
+                Key::ToggleHidden,
+                Key::ToggleAllFiles,
+                Key::FocusPath,
+                Key::Refresh,
+            ],
+        ),
+    ] {
+        open_menu(&mut fp, menu);
+        for key in keys {
+            rect_of(&fp, &Hit::Tool(key));
+        }
+        assert_eq!(fp.feed_key(Key::Cancel), Outcome::None, "Esc closes it");
+        render(&mut fp, W, H, &Theme::LIGHT);
+        assert!(fp.hits.iter().any(|(_, h)| *h == Hit::Row(0)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_open_menu_covers_the_listing_and_a_click_outside_only_closes_it() {
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb"), file("b.gb")]);
+    render(&mut fp, W, H, &Theme::LIGHT);
+    let row = rect_of(&fp, &Hit::Row(1));
+    open_menu(&mut fp, Menu::File);
+    assert!(!fp.on_wheel(row.x + 5, row.y + 5, -1.0));
+    assert_eq!(fp.on_click(row.x + 5, row.y + 5, false), Outcome::None);
+    assert_eq!(fp.menu, None);
+    assert_eq!(fp.picker.view(5).highlight, Some(0), "row not selected");
+}
+
+#[test]
+fn a_double_click_on_a_popup_never_opens_the_row_under_it() {
+    let entries = (0..40).map(|i| file(&format!("{i:02}.gb"))).collect();
+    let mut fp = picker_with(Mode::Open, entries);
+    open_menu(&mut fp, Menu::File);
+    let item = rect_of(&fp, &Hit::Tool(Key::Bookmark));
+    let (x, y) = (item.x + 5, item.y + 5);
+    assert!(matches!(fp.on_click(x, y, false), Outcome::Bookmarks(_)));
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert!(
+        fp.hits
+            .iter()
+            .any(|(r, h)| matches!(h, Hit::Row(_)) && r.contains(x, y)),
+        "the menu covered a row"
+    );
+    assert_eq!(fp.on_click(x, y, true), Outcome::None);
+
+    assert_eq!(fp.feed_key(Key::NewFolder), Outcome::None);
+    render(&mut fp, W, H, &Theme::LIGHT);
+    let no = rect_of(&fp, &Hit::Prompt(Key::Cancel));
+    assert_eq!(fp.on_click(no.x + 5, no.y + 5, false), Outcome::None);
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert_eq!(fp.on_click(no.x + 5, no.y + 5, true), Outcome::None);
+}
+
+#[test]
+fn wrap_breaks_at_spaces_and_marks_a_cut() {
+    assert_eq!(wrap("one two three", 7 * 7, 5), ["one two", "three"]);
+    assert_eq!(wrap("abcdefghij", 7 * 4, 5), ["abcd", "efgh", "ij"]);
+    assert_eq!(wrap("one two three", 7 * 4, 2), ["one", "two~"]);
+    assert_eq!(wrap("", 50, 5), [""]);
+}
+
+#[test]
+fn hints_follow_the_focus_and_an_open_prompt() {
+    use super::chrome::hints;
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb")]);
+    assert_eq!(hints(&fp.picker.view(5))[0], ("Tab", "pane"));
+    fp.picker.set_focus(Focus::PathBar);
+    assert_eq!(hints(&fp.picker.view(5))[0], ("Enter", "go"));
+    fp.picker.set_focus(Focus::Browse);
+    assert_eq!(fp.feed_key(Key::NewFolder), Outcome::None);
+    assert_eq!(
+        hints(&fp.picker.view(5)),
+        [("Enter", "ok"), ("Esc", "cancel")]
+    );
+    let lay = layout(W, H, true, true);
+    assert!(lay.footer.bottom() <= lay.hint.y && lay.hint.bottom() <= lay.panel.bottom());
+}
+
+#[test]
+fn an_open_menu_keeps_navigation_keys_from_the_listing() {
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb"), file("b.gb")]);
+    open_menu(&mut fp, Menu::File);
+    for key in [Key::Enter, Key::Char('b'), Key::PageDown, Key::Backspace] {
+        assert_eq!(fp.feed_key(key), Outcome::None, "{key:?}");
+        assert!(fp.menu.is_some(), "{key:?} left the menu open");
+    }
+    render(&mut fp, W, H, &Theme::LIGHT);
+    assert_eq!(fp.picker.view(5).highlight, Some(0), "selection unmoved");
+
+    // Down, Enter runs the first entry, not the listing's file.
+    assert_eq!(fp.feed_key(Key::Down), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Enter), Outcome::None);
+    assert!(fp.picker.prompt_open(), "New folder");
+    assert_eq!(fp.menu, None);
+}
+
+#[test]
+fn menu_arrows_wrap_skip_disabled_entries_and_switch_menus() {
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb")]);
+    open_menu(&mut fp, Menu::File);
+    // Up wraps to the last entry, Up again skips the disabled Paste.
+    assert_eq!(fp.feed_key(Key::Up), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Up), Outcome::None);
+    assert_eq!(fp.feed_key(Key::Enter), Outcome::None);
+    assert!(fp.picker.view(5).can_paste, "Copy ran");
+
+    open_menu(&mut fp, Menu::File);
+    assert_eq!(fp.feed_key(Key::Right), Outcome::None);
+    assert_eq!(fp.menu.as_ref().map(|o| o.menu), Some(Menu::View));
+    // A shortcut still works, and closes the menu.
+    let tree = fp.picker.tree_enabled();
+    assert_eq!(fp.feed_key(Key::ToggleTree), Outcome::None);
+    assert_eq!(fp.menu, None);
+    assert_ne!(fp.picker.tree_enabled(), tree);
+}
+
+#[cfg(unix)]
+#[test]
+fn prompt_buttons_stay_in_the_panel_at_every_window_size() {
+    for scale in 1..=6 {
+        let (w, h) = (160 * scale, 144 * scale);
+        let panel = layout(w, h, false, false).panel;
+        let (dir, mut fp) = picker_trashing_with(no_trash);
+        for key in [Key::Delete, Key::Enter] {
+            assert_eq!(fp.feed_key(key), Outcome::None);
+            render(&mut fp, w, h, &Theme::LIGHT);
+            rect_of(&fp, &Hit::Prompt(Key::Cancel));
+            for (r, hit) in &fp.hits {
+                assert!(
+                    r.x >= panel.x
+                        && r.y >= panel.y
+                        && r.right() <= panel.right()
+                        && r.bottom() <= panel.bottom(),
+                    "{hit:?} {r:?} at {w}x{h}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_filter_never_cuts_the_status() {
+    use super::chrome::footer_split;
+    for right in 100..500 {
+        for text_w in (0..400).step_by(7) {
+            let (side, room) = footer_split(18, right, text_w, 147);
+            assert!(!side || room >= text_w, "{right} {text_w}");
+        }
+    }
+    assert_eq!(footer_split(18, 300, 70, 0), (false, 282));
+}
+
+#[test]
+fn every_listing_hint_fits_a_full_size_panel() {
+    use super::chrome::hints;
+    let mut fp = picker_with(Mode::Open, vec![file("a.gb")]);
+    let all = hints(&fp.picker.view(5));
+    let chars: usize = all.iter().map(|(k, l)| k.len() + l.len() + 3).sum();
+    let used = (chars as i32 - 2) * 7 + 2;
+    let band = layout(2000, 2000, false, false).hint;
+    assert!(used <= band.w, "{used} > {}", band.w);
 }

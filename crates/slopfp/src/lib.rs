@@ -547,6 +547,15 @@ impl Picker {
         self
     }
 
+    /// Whether the tree pane starts shown (builder-style; it does by
+    /// default). Unlike feeding [`Key::ToggleTree`], this keeps the error a
+    /// failed first listing left on the status line.
+    #[must_use]
+    pub fn with_tree(mut self, on: bool) -> Self {
+        self.tree_on = on;
+        self
+    }
+
     /// Replace the standard + device places (builder-style; [`Picker::new`]
     /// discovers them from disk).
     #[must_use]
